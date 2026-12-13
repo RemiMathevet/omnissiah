@@ -20,6 +20,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y nasm libturbojpeg0-dev
 
+      # ubuntu-latest a désormais Python 3.14 par défaut, au-delà de PyO3 0.22 (3.13 max) : même version que le job wheel
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
