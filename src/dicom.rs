@@ -8,8 +8,10 @@
 //! Pris en charge : TILED_FULL et TILED_SPARSE, niveaux concaténés sur plusieurs fichiers (ce
 //! qu'OpenSlide 4.0 refuse), table d'offsets étendue, table de base, ou un fragment par trame ;
 //! images associées LABEL / OVERVIEW / THUMBNAIL.
-// ponytail: JPEG baseline (1.2.840.10008.1.2.4.50) seul, un plan focal, un chemin optique ;
-// JPEG 2000 / JPEG-LS / non compressé à ajouter quand une lame réelle l'exige.
+// Codecs : JPEG baseline (1.2.840.10008.1.2.4.50) et JPEG 2000 (4.90 / 4.91 : ~30 % des DICOM TCGA de
+// l'IDC, décodés par le même chemin openjpeg que le JPEG 2000 Aperio des SVS).
+// ponytail: un plan focal, un chemin optique ; JPEG-LS / non compressé à ajouter quand une lame réelle
+// l'exige (images associées non compressées des séries TCGA : ignorées).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -19,13 +21,16 @@ use std::path::{Path, PathBuf};
 use memmap2::Mmap;
 use rayon::prelude::*;
 
+use crate::tiff::decode_j2k;
 use crate::tile_decoder::decode_jpeg;
 use crate::wsi::{Backend, Geom, Rgb};
 
 const UNDEF: u32 = 0xFFFF_FFFF;
 const JPEG_BASELINE: &str = "1.2.840.10008.1.2.4.50";
+const JPEG_2000: [&str; 2] = ["1.2.840.10008.1.2.4.90", "1.2.840.10008.1.2.4.91"];
 
 const T_TS: u32 = 0x0002_0010;
+const T_PHOTOMETRIC: u32 = 0x0028_0004;
 const T_IMAGE_TYPE: u32 = 0x0008_0008;
 const T_MANUFACTURER: u32 = 0x0008_0070;
 const T_SERIES: u32 = 0x0020_000E;
@@ -45,6 +50,7 @@ const T_PIXEL: u32 = 0x7FE0_0010;
 
 const WANT: &[u32] = &[
     T_TS,
+    T_PHOTOMETRIC,
     T_IMAGE_TYPE,
     T_MANUFACTURER,
     T_SERIES,
@@ -208,6 +214,30 @@ struct Frame {
     frags: Vec<(usize, usize)>,
 }
 
+/// Codec des trames d'un fichier. `J2k(true)` : composantes YCbCr sans transformée dans le flux
+/// (photométrie YBR_FULL / YBR_FULL_422, les TCGA convertis depuis l'Aperio 33003), converties par
+/// les tables d'OpenSlide ; `J2k(false)` : RGB, ou YBR_ICT / YBR_RCT dont openjpeg inverse lui-même
+/// la transformée.
+#[derive(Clone, Copy)]
+enum Codec {
+    Jpeg,
+    J2k(bool),
+}
+
+fn codec(m: &Meta) -> Result<Codec, String> {
+    let ts = m.text(T_TS).unwrap_or_default();
+    if ts == JPEG_BASELINE {
+        return Ok(Codec::Jpeg);
+    }
+    if JPEG_2000.contains(&ts.as_str()) {
+        let ph = m.text(T_PHOTOMETRIC).unwrap_or_default();
+        return Ok(Codec::J2k(ph.starts_with("YBR_FULL")));
+    }
+    Err(format!(
+        "syntaxe de transfert {ts} non prise en charge (JPEG baseline et JPEG 2000 seulement)"
+    ))
+}
+
 /// Fragments du Pixel Data encapsulé, regroupés par trame.
 fn frames_of(b: &[u8], m: &Meta, file: usize, n: usize) -> Result<Vec<Frame>, String> {
     let mut p = m.pixel.ok_or("pas de Pixel Data")?;
@@ -300,6 +330,7 @@ pub(crate) struct DicomSlide {
     tiles: Vec<Vec<Option<Frame>>>, // par niveau, ligne par ligne
     associated: HashMap<String, Frame>,
     manufacturer: String,
+    codecs: Vec<Codec>, // par fichier
 }
 
 impl DicomSlide {
@@ -345,13 +376,27 @@ impl DicomSlide {
             .find_map(|f| f.meta.text(T_MANUFACTURER))
             .unwrap_or_default();
         let (geoms, tiles) = niv.into_iter().unzip();
+        // fichiers à codec non pris en charge : écartés par construire(), jamais décodés
+        let codecs = fichiers
+            .iter()
+            .map(|f| codec(&f.meta).unwrap_or(Codec::Jpeg))
+            .collect();
         Ok(Self {
             fichiers,
             geoms,
             tiles,
             associated,
             manufacturer,
+            codecs,
         })
+    }
+
+    fn decoder(&self, f: &Frame) -> Result<Rgb, String> {
+        let b = self.bytes(f);
+        match self.codecs[f.file] {
+            Codec::Jpeg => decode_jpeg(&b),
+            Codec::J2k(ycbcr) => decode_j2k(&b, ycbcr),
+        }
     }
 
     fn bytes(&self, f: &Frame) -> Cow<'_, [u8]> {
@@ -383,8 +428,7 @@ impl Backend for DicomSlide {
         &self.geoms
     }
     fn tile(&self, level: usize, tx: u32, ty: u32) -> Option<Result<Rgb, String>> {
-        self.frame(level, tx, ty)
-            .map(|f| decode_jpeg(&self.bytes(f)))
+        self.frame(level, tx, ty).map(|f| self.decoder(f))
     }
     fn tile_exists(&self, level: usize, tx: u32, ty: u32) -> bool {
         self.frame(level, tx, ty).is_some()
@@ -393,9 +437,7 @@ impl Backend for DicomSlide {
         self.associated.keys().cloned().collect()
     }
     fn read_associated(&self, name: &str) -> Option<Result<Rgb, String>> {
-        self.associated
-            .get(name)
-            .map(|f| decode_jpeg(&self.bytes(f)))
+        self.associated.get(name).map(|f| self.decoder(f))
     }
     fn properties(&self) -> Vec<(String, String)> {
         vec![("dicom.Manufacturer".into(), self.manufacturer.clone())]
@@ -410,14 +452,14 @@ fn construire(fichiers: &[Fichier]) -> Result<(Vec<Niveau>, HashMap<String, Fram
     let mut associated = HashMap::new();
     for (fi, f) in fichiers.iter().enumerate() {
         let m = &f.meta;
-        let ts = m.text(T_TS).unwrap_or_default();
         let it = m.text(T_IMAGE_TYPE).unwrap_or_default();
         let kind = it.split('\\').nth(2).unwrap_or("").to_string();
         let n = m.int_text(T_FRAMES).unwrap_or(1) as usize;
-        if ts != JPEG_BASELINE {
-            return Err(format!(
-                "syntaxe de transfert {ts} non prise en charge (JPEG baseline seulement)"
-            ));
+        if let Err(e) = codec(m) {
+            if kind == "VOLUME" {
+                return Err(e);
+            }
+            continue; // image associée dans un codec non pris en charge (vignette TCGA non compressée)
         }
         let frames = frames_of(&f.mmap, m, fi, n)?;
         let nom = match kind.as_str() {

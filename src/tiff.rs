@@ -191,7 +191,7 @@ fn bandes(b: &[u8], p: &Page) -> Result<Rgb, String> {
 
 /// Flux JPEG 2000 brut (codestream) d'une tuile Aperio : 33003 = composantes YCbCr (éventuellement
 /// sous-échantillonnées), 33005 = RGB. Conversion YCbCr -> RGB à l'entier près comme OpenSlide.
-fn decode_j2k(data: &[u8], ycbcr: bool) -> Result<Rgb, String> {
+pub(crate) fn decode_j2k(data: &[u8], ycbcr: bool) -> Result<Rgb, String> {
     let img = jpeg2k::Image::from_bytes(data).map_err(|e| format!("JPEG 2000 : {e}"))?;
     let c = img.components();
     if c.len() < 3 {

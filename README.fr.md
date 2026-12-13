@@ -84,13 +84,13 @@ jpegs = reader.encode_tiles(level, x0, y0, ncols, nrows, tile=1024, quality=80, 
 
 `WsiReader` ouvre le **DICOM WSI, le SVS (Aperio) et le NDPI (Hamamatsu)** selon l'extension (tout ce qui n'est pas `.svs` / `.tif(f)` / `.ndpi` est lu comme dossier de série DICOM ou `.dcm`) ; `DicomReader` en est un alias. Même API que `MrxsReader` : `slide_info`, `properties`, `read_region`, `read_tile`, `read_tiles_batch` (parallèle, GIL relâché), `associated_images` / `read_associated_image`, `encode_tiles`. Aucune nouvelle dépendance (analyseurs TIFF / DICOM maison, turbojpeg).
 
-- **DICOM WSI** : TILED_FULL / TILED_SPARSE, niveaux **concaténés sur plusieurs fichiers** (refusés par OpenSlide 4.0) ; validé contre OpenSlide et pydicom + Pillow.
+- **DICOM WSI** : TILED_FULL / TILED_SPARSE, niveaux **concaténés sur plusieurs fichiers** (refusés par OpenSlide 4.0) ; JPEG baseline et **JPEG 2000** (1.2.840.10008.1.2.4.90 / .91, v2.1.1 : environ 30 % des lames TCGA de l'Imaging Data Commons, refusées par OpenSlide 4 en YBR), YBR_FULL_422 converti par les mêmes tables qu'OpenSlide que le JPEG 2000 Aperio, YBR_ICT / RGB tels que décodés par openjpeg ; validé contre OpenSlide, pydicom + Pillow et, pour le JPEG 2000, pydicom + imagecodecs (YBR_ICT : 99,99997 % de pixels identiques ; YBR_FULL_422 : à 1 niveau près).
 - **SVS** : TIFF tuilé, JPEG abrégé, JPEG codé RGB ; JPEG 2000 Aperio (33003 / 33005) via openjpeg, conversion YCbCr→RGB calée sur l'arrondi exact d'OpenSlide ; validé contre OpenSlide et tifffile.
 - **NDPI** : chaque niveau est UN seul JPEG géant ; les tuiles carrées sont reconstruites à partir de `McuStarts`, sans décodage complet ; pixels identiques à OpenSlide.
 
 `read_region((x, y), level, (w, h))` (signature OpenSlide, coordonnées du niveau 0) renvoie du RGB, **blanc** hors des tuiles numérisées ; identique à OpenSlide partout où OpenSlide est opaque.
 
-Vitesse, `read_region` 512² au niveau 0 face à OpenSlide (1 fil / 16 fils) : MIRAX 1,7 x / 1,4 x, DICOM 3,6 x / 2,1 x, SVS JPEG 6,5 x / 2,7 x, SVS JPEG 2000 5,9 x / 1,2 x, NDPI 2,3 x / 1,2-1,4 x (`examples/bench_vs_openslide.py`).
+Vitesse, `read_region` 512² au niveau 0 face à OpenSlide (1 fil / 16 fils) : MIRAX 1,7 x / 1,4 x, DICOM 3,6 x / 2,1 x, SVS JPEG 6,5 x / 2,7 x, SVS JPEG 2000 5,9 x / 1,2 x, NDPI 2,3 x / 1,2-1,4 x (`examples/bench_vs_openslide.py`). DICOM JPEG 2000, sans référence OpenSlide : 160 à 420 fenêtres 512²/s au niveau 0 sur un fil (TCGA, cache froid).
 
 Limites actuelles : pas d'étiquette LZW, un seul plan focal, NDPI ≤ 4 Go.
 
@@ -133,6 +133,7 @@ Les tests sont ignorés si aucune lame MRXS n'est disponible.
 - **v0.3** : support NDPI (Hamamatsu)
 - **v2** : `encode_tiles` (retuilage MIRAX -> DICOM)
 - **v2.1** : lecteurs DICOM WSI, SVS (Aperio, JPEG 2000 compris), NDPI (Hamamatsu), `read_region`
+- **v2.1.1** : DICOM JPEG 2000 (YBR_FULL_422, YBR_ICT, RGB) ; une image associée dans un codec non pris en charge est ignorée au lieu de faire échouer la série
 - Ensuite : NDPI > 4 Go
 - À venir : décodage JPEG sur GPU (nvjpeg)
 

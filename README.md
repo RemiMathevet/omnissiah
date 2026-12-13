@@ -80,13 +80,13 @@ jpegs = reader.encode_tiles(level, x0, y0, ncols, nrows, tile=1024, quality=80, 
 
 | format | how | validated against |
 |---|---|---|
-| DICOM WSI | TILED_FULL / TILED_SPARSE, levels **concatenated over several files** (OpenSlide 4.0 rejects them), extended / basic offset table | OpenSlide (tiles), pydicom + Pillow (concatenated level 0) |
+| DICOM WSI | TILED_FULL / TILED_SPARSE, levels **concatenated over several files** (OpenSlide 4.0 rejects them), extended / basic offset table; JPEG baseline and **JPEG 2000** (1.2.840.10008.1.2.4.90 / .91, v2.1.1: about 30 % of the TCGA slides on the Imaging Data Commons, which OpenSlide 4 rejects in YBR): YBR_FULL_422 converted with the same OpenSlide-exact tables as Aperio JPEG 2000, YBR_ICT / RGB as decoded by openjpeg | OpenSlide (tiles), pydicom + Pillow (concatenated level 0), pydicom + imagecodecs (JPEG 2000: YBR_ICT 99.99997 % identical pixels, YBR_FULL_422 within 1 level) |
 | SVS | tiled TIFF, abbreviated JPEG (`JPEGTables`), RGB-coded JPEG (Adobe marker injected, as OpenSlide forces RGB); Aperio JPEG 2000 (33003 YCbCr 4:2:2 / 33005 RGB) through openjpeg, YCbCr→RGB fitted to OpenSlide's exact rounding | OpenSlide (level 0), tifffile + imagecodecs (all levels: OpenSlide shifts by a sub-pixel when the downsample is not an integer) |
 | NDPI | each level is ONE huge JPEG; `McuStarts` (65426) gives every restart interval, so square tiles are rebuilt by stacking the intervals of one column (no full decode) | OpenSlide, all native levels, pixel-identical |
 
 `read_region((x, y), level, (w, h))` (both readers, OpenSlide signature: level-0 coordinates) returns an RGB array, **white** outside the scanned tiles (no alpha); identical to OpenSlide wherever OpenSlide is opaque, on MIRAX, DICOM, SVS (JPEG and JPEG 2000) and NDPI.
 
-Speed, `read_region` 512² at level 0 vs OpenSlide (warm cache; 1 thread latency / 16 threads throughput): MIRAX 1.7x / 1.4x, DICOM 3.6x / 2.1x, SVS JPEG 6.5x / 2.7x, SVS JPEG 2000 5.9x / 1.2x (same openjpeg decoder), NDPI 2.3x / 1.2-1.4x. Reproduce with `examples/bench_vs_openslide.py`.
+Speed, `read_region` 512² at level 0 vs OpenSlide (warm cache; 1 thread latency / 16 threads throughput): MIRAX 1.7x / 1.4x, DICOM 3.6x / 2.1x, SVS JPEG 6.5x / 2.7x, SVS JPEG 2000 5.9x / 1.2x (same openjpeg decoder), NDPI 2.3x / 1.2-1.4x. Reproduce with `examples/bench_vs_openslide.py`. DICOM JPEG 2000 has no OpenSlide reference: 160-420 windows 512²/s at level 0 on one thread (TCGA, cold cache).
 
 Current limits: no LZW label, one focal plane, NDPI ≤ 4 GB. Small single-JPEG NDPI levels can be one row / column smaller than their TIFF header says.
 
@@ -126,7 +126,7 @@ pytest tests/ -v
 
 Tests are skipped if no MRXS slide is available.
 
-DICOM tests (`tests/test_dicom.py`): `OMNISSIAH_TEST_DICOM_ARCHIVE` (a series OpenSlide can open, compared tile by tile) and `OMNISSIAH_TEST_DICOM_FULL` (a series with a concatenated level 0, compared frame by frame with pydicom + Pillow). SVS / NDPI tests (`tests/test_tiff.py`): `OMNISSIAH_TEST_SVS`, `OMNISSIAH_TEST_NDPI`, e.g. the CC0 OpenSlide test slides `CMU-1.svs` and `CMU-1.ndpi` (https://openslide.cs.cmu.edu/download/openslide-testdata/), `OMNISSIAH_TEST_SVS_J2K` (e.g. `JP2K-33003-1.svs`). `tests/test_read_region_mrxs.py` uses `OMNISSIAH_TEST_SLIDE`.
+DICOM tests (`tests/test_dicom.py`): `OMNISSIAH_TEST_DICOM_ARCHIVE` (a series OpenSlide can open, compared tile by tile) and `OMNISSIAH_TEST_DICOM_FULL` (a series with a concatenated level 0, compared frame by frame with pydicom + Pillow), `OMNISSIAH_TEST_DICOM_J2K` (a JPEG 2000 series, e.g. a public TCGA slide from the Imaging Data Commons, compared frame by frame with pydicom + imagecodecs). SVS / NDPI tests (`tests/test_tiff.py`): `OMNISSIAH_TEST_SVS`, `OMNISSIAH_TEST_NDPI`, e.g. the CC0 OpenSlide test slides `CMU-1.svs` and `CMU-1.ndpi` (https://openslide.cs.cmu.edu/download/openslide-testdata/), `OMNISSIAH_TEST_SVS_J2K` (e.g. `JP2K-33003-1.svs`). `tests/test_read_region_mrxs.py` uses `OMNISSIAH_TEST_SLIDE`.
 
 ## Roadmap
 
@@ -135,6 +135,7 @@ DICOM tests (`tests/test_dicom.py`): `OMNISSIAH_TEST_DICOM_ARCHIVE` (a series Op
 - **v0.3**: NDPI (Hamamatsu) support
 - **v2**: `encode_tiles` (MIRAX -> DICOM re-tiling)
 - **v2.1**: DICOM WSI, SVS (Aperio, incl. JPEG 2000), NDPI (Hamamatsu) readers, `read_region`
+- **v2.1.1**: DICOM JPEG 2000 (YBR_FULL_422, YBR_ICT, RGB); associated images in an unsupported codec are skipped instead of failing the series
 - Next: NDPI > 4 GB
 - Future: GPU JPEG decode (nvjpeg)
 

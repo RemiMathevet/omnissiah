@@ -2,6 +2,7 @@
 concaténé, qu'OpenSlide refuse). Dossiers par variables d'environnement :
     OMNISSIAH_TEST_DICOM_ARCHIVE  série sans niveau 0 (OpenSlide l'ouvre)
     OMNISSIAH_TEST_DICOM_FULL     série complète (niveau 0 concaténé)
+    OMNISSIAH_TEST_DICOM_J2K      série en JPEG 2000 (TCGA de l'IDC, par ex.)
 """
 import glob
 import io
@@ -73,3 +74,35 @@ def test_full_concatenation_vs_pydicom():
             g = off + int(k)
             ref = np.asarray(Image.open(io.BytesIO(frames[k])).convert("RGB"))
             assert np.array_equal(r.read_tile(g % tx_n, g // tx_n, 0), ref), (f, k)
+
+
+J2K = os.environ.get("OMNISSIAH_TEST_DICOM_J2K")
+
+
+@pytest.mark.skipif(not J2K, reason="OMNISSIAH_TEST_DICOM_J2K absent")
+def test_jpeg2000_vs_pydicom_imagecodecs():
+    """Série DICOM en JPEG 2000 (1.2.840.10008.1.2.4.90 / .91), qu'OpenSlide 4 refuse en photométrie YBR :
+    trames du niveau 0 comparées à pydicom + imagecodecs, à 1 niveau près. YBR_ICT / RGB : ≥ 99,99 % des pixels
+    identiques (TCGA : 99,99997 %, rares ±1 entre l'openjpeg vendorisé et celui d'imagecodecs) ; YBR_FULL_422 :
+    ~60 % identiques (conversion YCbCr calée sur l'arrondi d'OpenSlide, celle d'imagecodecs arrondit autrement)."""
+    pydicom = pytest.importorskip("pydicom")
+    imagecodecs = pytest.importorskip("imagecodecs")
+    vol = []
+    for f in glob.glob(f"{J2K}/*.dcm"):
+        d = pydicom.dcmread(f, stop_before_pixels=True)
+        if "VOLUME" in list(d.ImageType):
+            vol.append((int(d.TotalPixelMatrixColumns), f))
+    ds = pydicom.dcmread(max(vol)[1])
+    assert str(ds.file_meta.TransferSyntaxUID).startswith("1.2.840.10008.1.2.4.9")
+    ybr_full = str(ds.PhotometricInterpretation).startswith("YBR_FULL")
+    frames = list(pydicom.encaps.generate_frames(ds.PixelData, number_of_frames=int(ds.NumberOfFrames)))
+    r = omni.DicomReader(J2K)
+    ntx = r.slide_info()["levels"][0]["tiles_x"]
+    n, egaux = 0, 0
+    for k in rng.choice(len(frames), min(30, len(frames)), replace=False):
+        ref = imagecodecs.jpeg2k_decode(frames[k])
+        got = r.read_tile(int(k % ntx), int(k // ntx), 0)[: ref.shape[0], : ref.shape[1]]
+        d = np.abs(got.astype(int) - ref.astype(int))
+        assert d.max() <= 1, k
+        n, egaux = n + d.size, egaux + int((d == 0).sum())
+    assert ybr_full or egaux / n >= 0.9999, egaux / n
