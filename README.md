@@ -84,11 +84,29 @@ jpegs = reader.encode_tiles(level, x0, y0, ncols, nrows, tile=1024, quality=80, 
 | SVS | tiled TIFF, abbreviated JPEG (`JPEGTables`), RGB-coded JPEG (Adobe marker injected, as OpenSlide forces RGB); Aperio JPEG 2000 (33003 YCbCr 4:2:2 / 33005 RGB) through openjpeg, YCbCr→RGB fitted to OpenSlide's exact rounding | OpenSlide (level 0), tifffile + imagecodecs (all levels: OpenSlide shifts by a sub-pixel when the downsample is not an integer) |
 | NDPI | each level is ONE huge JPEG; `McuStarts` (65426) gives every restart interval, so square tiles are rebuilt by stacking the intervals of one column (no full decode) | OpenSlide, all native levels, pixel-identical |
 
-`read_region((x, y), level, (w, h))` (both readers, OpenSlide signature: level-0 coordinates) returns an RGB array, **white** outside the scanned tiles (no alpha); identical to OpenSlide wherever OpenSlide is opaque, on MIRAX, DICOM, SVS (JPEG and JPEG 2000) and NDPI.
+`read_region((x, y), level, (w, h))` (both readers, OpenSlide signature: level-0 coordinates) returns an RGB array, **white** outside the scanned tiles (no alpha); identical to OpenSlide wherever OpenSlide is opaque, on MIRAX, DICOM, SVS (JPEG and JPEG 2000) and NDPI, with two exceptions measured on the public OpenSlide test slides:
+
+- **MIRAX levels above 0**: OpenSlide resamples levels whose origin falls between pixels; Omnissiah returns the stored pixels. On `CMU-1-Exported.mrxs`, level 0 is identical (86/86 windows), levels 1–3 differ by a 0.1–0.5 px shift (mean |difference| 2–5 grey levels).
+- **DICOM JPEG 2000, YBR_ICT**: on `CMU-1-JP2K-ICT` (DICOM conversion of `CMU-1.svs`), Omnissiah returns the pixels of the source SVS exactly, whereas OpenSlide 4.0.0 returns false colours (mean RGB ≈ 255 / 121 / 255 on white glass) without raising an error.
 
 Speed, `read_region` 512² at level 0 vs OpenSlide (warm cache; 1 thread latency / 16 threads throughput): MIRAX 1.7x / 1.4x, DICOM 3.6x / 2.1x, SVS JPEG 6.5x / 2.7x, SVS JPEG 2000 5.9x / 1.2x (same openjpeg decoder), NDPI 2.3x / 1.2-1.4x. Reproduce with `examples/bench_vs_openslide.py`. DICOM JPEG 2000 has no OpenSlide reference: 160-420 windows 512²/s at level 0 on one thread (TCGA, cold cache).
 
-Current limits: no LZW label, one focal plane, NDPI ≤ 4 GB. Small single-JPEG NDPI levels can be one row / column smaller than their TIFF header says.
+Current limits: no LZW label, one focal plane, NDPI ≤ 4 GiB (below), MIRAX without overlapping camera images (below). Small single-JPEG NDPI levels can be one row / column smaller than their TIFF header says.
+
+### MIRAX with overlapping camera images
+
+Older MIRAX slides (`CURRENT_SLIDE_VERSION` 1.9, e.g. OpenSlide's `CMU-1.mrxs`) store camera images that overlap (`OVERLAP_X/Y` ≠ 0 in `Slidedat.ini`) and place them from a stage position buffer, which Omnissiah does not read. Opening them used to give a wrong geometry silently; they are now **refused** with an `OSError` that points to OpenSlide. MIRAX 2.x slides and exports with overlaps resolved (`OVERLAP_X/Y` = 0, e.g. `CMU-1-Exported.mrxs`) are read normally.
+
+### NDPI files larger than 4 GiB
+
+NDPI is a classic TIFF, whose offset fields are 32 bits wide. For files larger than 4 GiB (4,294,967,295 bytes), Hamamatsu keeps only the low 32 bits of each offset in those fields and stores the high bits outside them, in an NDPI-specific extension that OpenSlide reads and Omnissiah does not. Omnissiah therefore **refuses** such a file when opening it, instead of reading tiles at wrong offsets: `WsiReader` raises `OSError` ("NDPI files larger than 4 GiB … open this slide with OpenSlide"). Files up to 4 GiB are read entirely, all levels included. The limit is on the file size, not on the image size. Fallback:
+
+```python
+try:
+    r = omnissiah.WsiReader(path)
+except OSError:              # NDPI > 4 GiB (or any slide Omnissiah cannot open)
+    r = openslide.OpenSlide(path)
+```
 
 ```python
 r = omnissiah.WsiReader("slide.ndpi")                 # .svs, .ndpi, DICOM folder or .dcm
@@ -110,6 +128,23 @@ region = r.read_region((x, y), 0, (512, 512))         # OpenSlide signature, whi
 | Associated images | `slide.associated_images[name]` | `reader.read_associated_image(name)` |
 
 **Key difference:** OpenSlide uses pixel coordinates; Omnissiah uses tile grid coordinates. Tile grid coords are simpler for ML pipelines that iterate over all tiles.
+
+## Multiprocessing: fork vs spawn
+
+Omnissiah decodes on a process-wide thread pool (rayon), started by the first parallel decode (`read_region`, `read_tiles_batch`, `encode_tiles`); opening a slide does not start it. `fork()` copies only the calling thread, so a child forked **after** the parent has decoded inherits a pool whose worker threads no longer exist: its first parallel decode **hangs forever**, even with a reader opened in the child. Observed with `examples/fork_vs_spawn.py` on `CMU-1.svs` (Linux, Python 3.12, child reads 64 tiles, 30 s timeout):
+
+| start method | parent has decoded before starting the child | child's reader | result |
+|---|---|---|---|
+| `fork` | no | own / inherited | ok |
+| `fork` | **yes** | own / inherited | **hang** |
+| `forkserver` | yes | own | ok |
+| `spawn` | yes | own | ok |
+
+Rules:
+
+- Prefer **threads**: both Omnissiah and OpenSlide release the GIL while decoding, so a `ThreadPoolExecutor` usually scales without processes.
+- With processes, use `spawn` or `forkserver`: `multiprocessing.get_context("spawn")`, `ProcessPoolExecutor(mp_context=...)`, or `torch.utils.data.DataLoader(..., multiprocessing_context="spawn")`. Open the reader **inside** each worker (e.g. in a pool initializer or `worker_init_fn`); readers are not picklable.
+- `fork` (the default on Linux up to Python 3.13; 3.14 switched to `forkserver`) is safe only if the parent has not decoded anything yet. This is fragile: a single thumbnail read in the main process before creating the workers is enough to hang them.
 
 ## Testing
 

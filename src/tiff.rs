@@ -438,7 +438,11 @@ impl Ndpi {
         let m = mmap(path)?;
         if m.len() > u32::MAX as usize {
             return Err(
-                "NDPI de plus de 4 Go non pris en charge (offsets 32 bits tronqués)".into(),
+                // ponytail: NDPI > 4 GiB keep only the low 32 bits of their offsets in the TIFF fields (Hamamatsu stores
+                // the high bits elsewhere) ; refused rather than read at wrong offsets. OpenSlide reads them.
+                "NDPI files larger than 4 GiB (4,294,967,295 bytes) are not supported: their TIFF offsets are \
+                 truncated to 32 bits; open this slide with OpenSlide"
+                    .into(),
             );
         }
         let mut niv: Vec<(Geom, NdpiLevel)> = Vec::new();

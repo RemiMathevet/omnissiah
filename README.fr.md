@@ -88,11 +88,29 @@ jpegs = reader.encode_tiles(level, x0, y0, ncols, nrows, tile=1024, quality=80, 
 - **SVS** : TIFF tuilé, JPEG abrégé, JPEG codé RGB ; JPEG 2000 Aperio (33003 / 33005) via openjpeg, conversion YCbCr→RGB calée sur l'arrondi exact d'OpenSlide ; validé contre OpenSlide et tifffile.
 - **NDPI** : chaque niveau est UN seul JPEG géant ; les tuiles carrées sont reconstruites à partir de `McuStarts`, sans décodage complet ; pixels identiques à OpenSlide.
 
-`read_region((x, y), level, (w, h))` (signature OpenSlide, coordonnées du niveau 0) renvoie du RGB, **blanc** hors des tuiles numérisées ; identique à OpenSlide partout où OpenSlide est opaque.
+`read_region((x, y), level, (w, h))` (signature OpenSlide, coordonnées du niveau 0) renvoie du RGB, **blanc** hors des tuiles numérisées ; identique à OpenSlide partout où OpenSlide est opaque, avec deux exceptions mesurées sur les lames de test publiques d'OpenSlide :
+
+- **niveaux MIRAX au-dessus de 0** : OpenSlide rééchantillonne les niveaux dont l'origine tombe entre deux pixels ; Omnissiah rend les pixels stockés. Sur `CMU-1-Exported.mrxs`, le niveau 0 est identique (86 fenêtres sur 86), les niveaux 1 à 3 diffèrent d'un décalage de 0,1 à 0,5 px (écart moyen 2 à 5 niveaux de gris).
+- **DICOM JPEG 2000, YBR_ICT** : sur `CMU-1-JP2K-ICT` (conversion DICOM de `CMU-1.svs`), Omnissiah rend exactement les pixels du SVS source, alors qu'OpenSlide 4.0.0 rend de fausses couleurs (RGB moyen ≈ 255 / 121 / 255 sur le verre blanc) sans lever d'erreur.
 
 Vitesse, `read_region` 512² au niveau 0 face à OpenSlide (1 fil / 16 fils) : MIRAX 1,7 x / 1,4 x, DICOM 3,6 x / 2,1 x, SVS JPEG 6,5 x / 2,7 x, SVS JPEG 2000 5,9 x / 1,2 x, NDPI 2,3 x / 1,2-1,4 x (`examples/bench_vs_openslide.py`). DICOM JPEG 2000, sans référence OpenSlide : 160 à 420 fenêtres 512²/s au niveau 0 sur un fil (TCGA, cache froid).
 
-Limites actuelles : pas d'étiquette LZW, un seul plan focal, NDPI ≤ 4 Go.
+Limites actuelles : pas d'étiquette LZW, un seul plan focal, NDPI ≤ 4 Gio (ci-dessous), MIRAX sans chevauchement des images de caméra (ci-dessous). Les petits niveaux NDPI en un seul JPEG peuvent faire une ligne / colonne de moins que ne l'annonce leur en-tête TIFF.
+
+### MIRAX avec chevauchement des images de caméra
+
+Les MIRAX anciens (`CURRENT_SLIDE_VERSION` 1.9, par exemple `CMU-1.mrxs` d'OpenSlide) stockent des images de caméra qui se chevauchent (`OVERLAP_X/Y` ≠ 0 dans `Slidedat.ini`) et les placent d'après un tampon de positions de platine, qu'Omnissiah ne lit pas. Leur ouverture donnait une géométrie fausse sans erreur ; elles sont désormais **refusées** avec une `OSError` qui renvoie vers OpenSlide. Les MIRAX 2.x et les exports où le chevauchement est résolu (`OVERLAP_X/Y` = 0, par exemple `CMU-1-Exported.mrxs`) sont lus normalement.
+
+### NDPI de plus de 4 Gio
+
+Le NDPI est un TIFF classique, dont les champs d'offset font 32 bits. Pour un fichier de plus de 4 Gio (4 294 967 295 octets), Hamamatsu ne garde dans ces champs que les 32 bits de poids faible de chaque offset et range les bits de poids fort ailleurs, dans une extension propre au NDPI qu'OpenSlide lit et qu'Omnissiah ne lit pas. Omnissiah **refuse** donc un tel fichier à l'ouverture, plutôt que de lire des tuiles à de faux offsets : `WsiReader` lève `OSError` (« NDPI files larger than 4 GiB … open this slide with OpenSlide »). Jusqu'à 4 Gio, le fichier est lu entièrement, tous niveaux compris. La limite porte sur la taille du fichier, pas sur celle de l'image. Repli :
+
+```python
+try:
+    r = omnissiah.WsiReader(path)
+except OSError:              # NDPI > 4 Gio (ou toute lame qu'Omnissiah ne sait pas ouvrir)
+    r = openslide.OpenSlide(path)
+```
 
 ## Comparaison de l'API avec OpenSlide
 
@@ -110,6 +128,23 @@ Limites actuelles : pas d'étiquette LZW, un seul plan focal, NDPI ≤ 4 Go.
 **Différence clé :** OpenSlide utilise des coordonnées en pixels ; Omnissiah utilise des
 coordonnées de grille de tuiles. Les coordonnées de grille sont plus simples pour les pipelines
 ML qui itèrent sur toutes les tuiles.
+
+## Multiprocessing : fork ou spawn
+
+Omnissiah décode sur un pool de threads propre au processus (rayon), démarré par le premier décodage parallèle (`read_region`, `read_tiles_batch`, `encode_tiles`) ; ouvrir une lame ne le démarre pas. `fork()` ne copie que le thread appelant : un enfant forké **après** un décodage du parent hérite d'un pool dont les threads n'existent plus, et son premier décodage parallèle **bloque indéfiniment**, même avec un lecteur ouvert dans l'enfant. Observé avec `examples/fork_vs_spawn.py` sur `CMU-1.svs` (Linux, Python 3.12, l'enfant lit 64 tuiles, délai de 30 s) :
+
+| méthode de démarrage | le parent a décodé avant de lancer l'enfant | lecteur de l'enfant | résultat |
+|---|---|---|---|
+| `fork` | non | le sien / hérité | ok |
+| `fork` | **oui** | le sien / hérité | **bloqué** |
+| `forkserver` | oui | le sien | ok |
+| `spawn` | oui | le sien | ok |
+
+Règles :
+
+- Préférer les **threads** : Omnissiah et OpenSlide relâchent le GIL pendant le décodage, un `ThreadPoolExecutor` suffit en général.
+- Avec des processus, utiliser `spawn` ou `forkserver` : `multiprocessing.get_context("spawn")`, `ProcessPoolExecutor(mp_context=...)`, ou `torch.utils.data.DataLoader(..., multiprocessing_context="spawn")`. Ouvrir le lecteur **dans** chaque worker (initialiseur du pool, `worker_init_fn`) ; les lecteurs ne sont pas sérialisables.
+- `fork` (défaut sous Linux jusqu'à Python 3.13 ; 3.14 est passé à `forkserver`) n'est sûr que si le parent n'a encore rien décodé. C'est fragile : une seule vignette lue dans le processus principal avant de créer les workers suffit à les bloquer.
 
 ## Tests
 

@@ -182,6 +182,14 @@ pub fn parse_slidedat(mrxs_path: &Path) -> Result<SlideInfo, String> {
         let mpp_y = get_ini_f64(&ini, sec, "MICROMETER_PER_PIXEL_Y")?;
         let overlap_x = get_ini_f64(&ini, sec, "OVERLAP_X")?;
         let overlap_y = get_ini_f64(&ini, sec, "OVERLAP_Y")?;
+        // ponytail: camera images that overlap (MIRAX 1.9, e.g. OpenSlide's CMU-1.mrxs) are placed from the stage
+        // position buffer, which is not read: refused rather than returned with a wrong geometry. OpenSlide reads them.
+        if overlap_x != 0.0 || overlap_y != 0.0 {
+            return Err(format!(
+                "MIRAX with overlapping camera images ({sec}: OVERLAP_X = {overlap_x}, OVERLAP_Y = {overlap_y}) \
+                 is not supported: tiles would be misplaced; open this slide with OpenSlide"
+            ));
+        }
 
         let format_str = get_ini_str(&ini, sec, "IMAGE_FORMAT")?;
         let image_format = match format_str {
