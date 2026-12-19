@@ -175,7 +175,10 @@ Les tests sont ignorés si aucune lame MRXS n'est disponible.
 ## Auteurs
 
 - **Rémi Mathevet** — fœtopathologiste — conception du projet, spécification, validation
-- **Claude** (Anthropic) — rétro-ingénierie du format MRXS depuis OpenSlide, implémentation Rust/PyO3, pipeline de décodage par lots
+
+## Remerciements
+
+Implémenté avec Claude (Anthropic), assistant d'IA, sous la direction de l'auteur (rétro-ingénierie du format MRXS depuis OpenSlide, implémentation Rust/PyO3, pipeline de décodage par lots). Les outils d'IA sont remerciés, pas listés comme auteurs.
 
 ## Licence
 
@@ -187,7 +190,7 @@ Article en préparation. En attendant :
 
 ```bibtex
 @software{omnissiah,
-  author = {Mathevet, Rémi and {Claude (Anthropic)}},
+  author = {Mathevet, Rémi},
   title = {Omnissiah: High-performance MRXS reader in Rust},
   url = {https://github.com/RemiMathevet/omnissiah},
   year = {2026}

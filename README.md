@@ -177,7 +177,10 @@ DICOM tests (`tests/test_dicom.py`): `OMNISSIAH_TEST_DICOM_ARCHIVE` (a series Op
 ## Authors
 
 - **Rémi Mathevet** — fetal pathologist — project design, requirements, validation
-- **Claude** (Anthropic) — reverse-engineering of the MRXS format from OpenSlide, Rust/PyO3 implementation, batch decoding pipeline
+
+## Acknowledgements
+
+Implemented with Claude (Anthropic), an AI assistant, under the author's direction (reverse-engineering of the MRXS format from OpenSlide, Rust/PyO3 implementation, batch decoding pipeline). AI tools are acknowledged, not listed as authors.
 
 ## License
 
@@ -189,7 +192,7 @@ Paper in preparation. For now:
 
 ```bibtex
 @software{omnissiah,
-  author = {Mathevet, Rémi and {Claude (Anthropic)}},
+  author = {Mathevet, Rémi},
   title = {Omnissiah: High-performance MRXS reader in Rust},
   url = {https://github.com/RemiMathevet/omnissiah},
   year = {2026}
