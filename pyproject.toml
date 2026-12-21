@@ -5,7 +5,28 @@ build-backend = "maturin"
 [project]
 name = "omnissiah"
 version = "2.1.1"
-requires-python = ">=3.8"
+description = "Whole-slide image reader in Rust for MIRAX, DICOM WSI, SVS and NDPI, pixel-identical to OpenSlide and faster"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Rémi Mathevet" }]
+requires-python = ">=3.9"
+dependencies = ["numpy"]
+keywords = ["whole-slide image", "digital pathology", "MIRAX", "DICOM", "SVS", "NDPI", "OpenSlide"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Image Processing",
+    "Topic :: Scientific/Engineering :: Medical Science Apps.",
+]
+
+[project.urls]
+Homepage = "https://github.com/RemiMathevet/omnissiah"
+Issues = "https://github.com/RemiMathevet/omnissiah/issues"
 
 [tool.maturin]
 features = ["pyo3/extension-module"]

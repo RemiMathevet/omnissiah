@@ -1,0 +1,58 @@
+# Publication PyPI sur un tag v* : roues manylinux_2_28 (x86_64) et win_amd64 pour CPython 3.9 à 3.13, puis envoi
+# par « trusted publishing » (aucun jeton : le projet PyPI doit déclarer ce dépôt, ce workflow et l'environnement « pypi »).
+name: Release PyPI
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64
+          manylinux: "2_28"
+          args: --release --out dist -i python3.9 python3.10 python3.11 python3.12 python3.13
+          before-script-linux: dnf install -y nasm cmake
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-linux
+          path: dist
+
+  windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: ilammy/setup-nasm@v1
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: x64
+          args: --release --out dist -i python
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-windows-${{ matrix.python }}
+          path: dist
+
+  publish:
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@release/v1

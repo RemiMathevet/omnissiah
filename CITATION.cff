@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+message: "If you use Omnissiah, please cite it as below."
+title: "Omnissiah: a Rust whole-slide image reader for MIRAX, DICOM WSI, SVS and NDPI, pixel-identical to OpenSlide and faster"
+type: software
+authors:
+  - family-names: Mathevet
+    given-names: Rémi
+    affiliation: "Centre Hospitalier Universitaire de Besançon"
+version: 2.1.1
+license: Apache-2.0
+repository-code: "https://github.com/RemiMathevet/omnissiah"
+keywords:
+  - whole-slide image
+  - digital pathology
+  - MIRAX
+  - DICOM
+  - OpenSlide
