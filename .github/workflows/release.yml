@@ -1,6 +1,6 @@
 # Roues manylinux_2_28 (x86_64) et win_amd64 pour CPython 3.9 à 3.13, construites sur chaque tag v*.
-# Envoi sur PyPI SEULEMENT au lancement manuel (gh workflow run release.yml), par « trusted publishing » : aucun jeton,
-# mais le projet PyPI doit d'abord déclarer ce dépôt, ce workflow et l'environnement « pypi » (compte pypi.org requis).
+# Puis envoi sur PyPI par « trusted publishing » : aucun jeton, mais le projet PyPI doit d'abord déclarer ce dépôt,
+# ce workflow et l'environnement « pypi » (pending publisher).
 name: Release PyPI
 
 on:
@@ -45,7 +45,6 @@ jobs:
           path: dist
 
   publish:
-    if: github.event_name == 'workflow_dispatch'                     # jamais sur un simple tag
     needs: [linux, windows]
     runs-on: ubuntu-latest
     environment: pypi
