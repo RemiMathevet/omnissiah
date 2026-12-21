@@ -11,18 +11,28 @@ qui libère le GPU pour l'inférence.
 
 ## Performance
 
-Testé sur AMD Threadripper Pro 3945WX (12C/24T), SSD NVMe, sur 19 lames MRXS :
+**Lecture, lames publiques.** Fenêtres aléatoires de 512 × 512 au niveau 0, AMD Threadripper PRO 3945WX (12C/24T), SSD NVMe, OpenSlide 4.0.0, 1 à 32 fils appelants, `examples/bench_protocol.py` sur les lames de test CC0 d'OpenSlide. Fenêtres/s au meilleur nombre de fils de chaque bibliothèque, cache chaud :
 
-| Configuration | Tuiles/s | vs OpenSlide |
-|---|---|---|
-| Lecture par lots Omnissiah (médiane, 19 lames) | ~5 500 | **1,6×** en lecture brute |
-| Lecture par lots + redimensionnement Lanczos3 224×224 | ~3 800 | — |
-| OpenSlide `read_region` (médiane, 19 lames) | ~3 500 | 1× |
-| Pipeline multi-thread (OpenSlide bridé par le GIL) | — | **~70×** de bout en bout |
+| Lame | Format | Omnissiah | OpenSlide | × |
+|---|---|---|---|---|
+| CMU-1-Exported.mrxs | MIRAX (JPEG) | 6 497 | 4 210 | 1,5 |
+| 3DHISTECH-1 | DICOM (JPEG) | 2 037 | 1 229 | 1,7 |
+| CMU-1-JP2K-ICT | DICOM (JPEG 2000) | 340 | 302 | 1,1 |
+| CMU-1.svs | SVS (JPEG) | 4 893 | 1 908 | 2,6 |
+| JP2K-33003-1.svs | SVS (JPEG 2000) | 642 | 687 | 0,9 |
+| CMU-1.ndpi | NDPI (JPEG) | 2 071 | 1 813 | 1,1 |
 
-Le gain brut de 1,6× vient de turbojpeg SIMD + mmap. Le gain de ~70× sur le pipeline vient de
-la libération du GIL pendant le décodage par lots — OpenSlide se sérialise sous le
-multi-threading Python (~80 t/s), là où Omnissiah tient ~5 500 t/s.
+Avec **un seul fil appelant**, le rapport est de 2,6 à 10,5×, mais ce n'est pas une comparaison à un cœur : chaque appel d'Omnissiah décode ses tuiles en parallèle sur tous les cœurs, OpenSlide sur un seul. Pour un cœur chacun : `RAYON_NUM_THREADS=1 python examples/bench_protocol.py run DIR OUT --threads 1`.
+
+**De bout en bout, pipelines maison.** Ces chiffres couvrent un pipeline entier, pas le seul décodage ; ils dépendent de la façon dont le pipeline appelait le lecteur et ne sont pas un rapport de vitesse entre les deux bibliothèques :
+
+| Pipeline | Avec OpenSlide | Avec Omnissiah | × |
+|---|---|---|---|
+| Pipeline de tuiles multi-fils (MIRAX) | ~80 tuiles/s | ~5 500 tuiles/s | ~70 |
+| Conversion MIRAX -> DICOM, une lame maison (OpenSlide + Pillow, 16 processus) | 37,1 s | 12,6 s | 2,9 |
+| Conversion MIRAX -> DICOM, lame publique CMU-1-Exported (mêmes convertisseurs) | 15,0 s | 10,2 s | 1,5 |
+
+Pour repère, lecture par lots seule sur 19 lames MIRAX maison : ~5 500 tuiles/s, contre ~3 500 pour `read_region` d'OpenSlide (1,6×) ; ~3 800 avec redimensionnement Lanczos-3 en 224 × 224.
 
 Sortie pixel-exacte validée face à OpenSlide sur plus de 600 tuiles, à plusieurs niveaux de
 zoom et sur 19 lames.
@@ -73,7 +83,7 @@ macro = reader.read_associated_image("macro")  # (H, W, 3) uint8
 
 ## Encodage de tuiles (`encode_tiles`, v2)
 
-`MrxsReader.encode_tiles` lit, assemble, remplit le fond en blanc et encode en JPEG (4:2:2) une grille de tuiles de sortie, entièrement en Rust sur tous les cœurs (rayon, GIL relâché). Conçu pour la conversion MIRAX -> DICOM : 2,9 x plus rapide qu'OpenSlide + Pillow sur une lame entière (12,6 s contre 37,1 s), pixels décodés identiques.
+`MrxsReader.encode_tiles` lit, assemble, remplit le fond en blanc et encode en JPEG (4:2:2) une grille de tuiles de sortie, entièrement en Rust sur tous les cœurs (rayon, GIL relâché). Conçu pour la conversion MIRAX -> DICOM : la conversion complète est 1,5 x (lame publique) à 2,9 x (lame maison) plus rapide qu'avec OpenSlide + Pillow (voir Performance).
 
 ```python
 jpegs = reader.encode_tiles(level, x0, y0, ncols, nrows, tile=1024, quality=80, optimize=True,
@@ -93,7 +103,7 @@ jpegs = reader.encode_tiles(level, x0, y0, ncols, nrows, tile=1024, quality=80, 
 - **niveaux MIRAX au-dessus de 0** : OpenSlide rééchantillonne les niveaux dont l'origine tombe entre deux pixels ; Omnissiah rend les pixels stockés. Sur `CMU-1-Exported.mrxs`, le niveau 0 est identique (86 fenêtres sur 86), les niveaux 1 à 3 diffèrent d'un décalage de 0,1 à 0,5 px (écart moyen 2 à 5 niveaux de gris).
 - **DICOM JPEG 2000, YBR_ICT** : sur `CMU-1-JP2K-ICT` (conversion DICOM de `CMU-1.svs`), Omnissiah rend exactement les pixels du SVS source, alors qu'OpenSlide 4.0.0 rend de fausses couleurs (RGB moyen ≈ 255 / 121 / 255 sur le verre blanc) sans lever d'erreur.
 
-Vitesse, `read_region` 512² au niveau 0 face à OpenSlide (1 fil / 16 fils) : MIRAX 1,7 x / 1,4 x, DICOM 3,6 x / 2,1 x, SVS JPEG 6,5 x / 2,7 x, SVS JPEG 2000 5,9 x / 1,2 x, NDPI 2,3 x / 1,2-1,4 x (`examples/bench_vs_openslide.py`). DICOM JPEG 2000, sans référence OpenSlide : 160 à 420 fenêtres 512²/s au niveau 0 sur un fil (TCGA, cache froid).
+Vitesse, `read_region` 512² au niveau 0 face à OpenSlide (1 fil appelant, Omnissiah décodant sur tous les cœurs / 16 fils appelants) : MIRAX 1,7 x / 1,4 x, DICOM 3,6 x / 2,1 x, SVS JPEG 6,5 x / 2,7 x, SVS JPEG 2000 5,9 x / 1,2 x, NDPI 2,3 x / 1,2-1,4 x (`examples/bench_vs_openslide.py`). DICOM JPEG 2000, sans référence OpenSlide : 160 à 420 fenêtres 512²/s au niveau 0 sur un fil (TCGA, cache froid).
 
 Limites actuelles : pas d'étiquette LZW, un seul plan focal, NDPI ≤ 4 Gio (ci-dessous), MIRAX sans chevauchement des images de caméra (ci-dessous). Les petits niveaux NDPI en un seul JPEG peuvent faire une ligne / colonne de moins que ne l'annonce leur en-tête TIFF.
 

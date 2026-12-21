@@ -196,7 +196,7 @@ def run(d, out, n, repeats, threads, only, npar):
             for r in range(repeats):
                 for lib in libs[r % len(libs):] + libs[:r % len(libs)]:
                     try:
-                        dt = bp.timed(reader(h[lib], lib), ws, t)
+                        dt, _ = bp.timed(reader(h[lib], lib), ws, t)
                     except Exception as e:
                         drop(U, sup, libs, name, fmt, lib, "warm", t, e); continue
                     W.writerow([name, fmt, lib, "warm", t, r, len(ws), "", f"{dt:.4f}", f"{len(ws) / dt:.1f}", ""])
@@ -213,7 +213,7 @@ def run(d, out, n, repeats, threads, only, npar):
                         t0 = time.perf_counter()
                         x = open_lib(path, lib)
                         op = time.perf_counter() - t0
-                        dt = bp.timed(reader(x, lib), ws, t)
+                        dt, _ = bp.timed(reader(x, lib), ws, t)
                     except Exception as e:
                         if x is not None:
                             close(x)

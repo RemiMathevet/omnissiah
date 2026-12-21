@@ -13,6 +13,11 @@ Protocol, identical for every slide and both libraries:
     posix_fadvise(POSIX_FADV_DONTNEED) (no root needed), the resident fraction is measured with mincore() and written
     to the CSV, then the slide is reopened (opening time recorded separately) and read;
   - each point is the median of R repeats; the run order alternates the two libraries;
+  - `cores`: CPU time / wall time of the read, i.e. the number of cores really used. One `read_region` call of Omnissiah
+    decodes its tiles on a process-wide rayon pool (all cores by default), so 1 calling thread is NOT 1 core.
+    For a like-for-like single-core comparison, run it with a one-thread pool and one calling thread:
+        RAYON_NUM_THREADS=1 python examples/bench_protocol.py run DIR OUT --threads 1
+    (with more calling threads, a one-thread pool would serialise them: do not combine the two);
   - pixel parity: the first 50 windows are compared wherever OpenSlide returns opaque pixels.
 environment.json records the CPU, RAM, kernel, CPU governor, disk, and the exact versions of Python, numpy, Omnissiah
 (with its git commit) and OpenSlide (python binding and C library). Install the pinned stack with
@@ -155,11 +160,13 @@ def reader(h):
 
 
 def timed(fn, ws, threads):
-    t = time.perf_counter()
+    """(wall seconds, cores used)"""
+    c, t = time.process_time(), time.perf_counter()
     with ThreadPoolExecutor(threads) as ex:
         for _ in ex.map(fn, ws):
             pass
-    return time.perf_counter() - t
+    dt = time.perf_counter() - t
+    return dt, (time.process_time() - c) / dt
 
 
 def parity(o, s, ws):
@@ -179,7 +186,7 @@ def run(d, out, n, repeats):
     (out / "environment.json").write_text(json.dumps(environment(d, n, repeats), indent=1))
     res = open(out / "results.csv", "w", newline=""); W = csv.writer(res)
     W.writerow(["slide", "format", "library", "cache", "threads", "repeat", "windows", "open_s", "read_s",
-                "windows_per_s", "resident_before"])
+                "windows_per_s", "resident_before", "cores"])
     par = open(out / "parity.csv", "w", newline=""); P = csv.writer(par)
     P.writerow(["slide", "format", "identical_windows", "opaque_windows"])
     for name, fmt, _, rel in SLIDES:
@@ -199,8 +206,8 @@ def run(d, out, n, repeats):
         for t in THREADS:
             for r in range(repeats):
                 for lib in (libs if r % 2 == 0 else libs[::-1]):
-                    dt = timed(reader(o if lib == "omnissiah" else s), ws, t)
-                    W.writerow([name, fmt, lib, "warm", t, r, len(ws), "", f"{dt:.4f}", f"{len(ws) / dt:.1f}", ""])
+                    dt, co = timed(reader(o if lib == "omnissiah" else s), ws, t)
+                    W.writerow([name, fmt, lib, "warm", t, r, len(ws), "", f"{dt:.4f}", f"{len(ws) / dt:.1f}", "", f"{co:.2f}"])
             res.flush(); print(f"  warm, {t} threads done", flush=True)
         del o, s, h; gc.collect()                          # nothing may keep the slide mapped before eviction
         # cold: close, evict, measure residency, reopen (timed), read
@@ -211,8 +218,8 @@ def run(d, out, n, repeats):
                     t0 = time.perf_counter()
                     h = open_one(path, lib)
                     op = time.perf_counter() - t0
-                    dt = timed(reader(h), ws, t)
-                    W.writerow([name, fmt, lib, "cold", t, r, len(ws), f"{op:.4f}", f"{dt:.4f}", f"{len(ws) / dt:.1f}", f"{rb:.4f}"])
+                    dt, co = timed(reader(h), ws, t)
+                    W.writerow([name, fmt, lib, "cold", t, r, len(ws), f"{op:.4f}", f"{dt:.4f}", f"{len(ws) / dt:.1f}", f"{rb:.4f}", f"{co:.2f}"])
                     del h
             res.flush(); print(f"  cold, {t} threads done", flush=True)
     res.close(); par.close()
@@ -241,7 +248,8 @@ def environment(d, n, repeats):
     gov = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
     return {
         "date": time.strftime("%Y-%m-%d %H:%M:%S %z"), "protocol": {"windows": n, "size": SIZE, "level": 0, "seed": 0,
-                                                                     "threads": THREADS, "repeats": repeats},
+                                                                     "threads": THREADS, "repeats": repeats,
+                                                                     "rayon_num_threads": os.environ.get("RAYON_NUM_THREADS")},
         "cpu": cpu, "logical_cpus": os.cpu_count(), "ram_gib": round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30, 1),
         "kernel": platform.release(), "governor": gov.read_text().strip() if gov.exists() else None,
         "disk": {"device": src, "model": sh("lsblk", "-dno", "MODEL", "/dev/" + sh("lsblk", "-no", "pkname", src).splitlines()[0])
@@ -307,7 +315,9 @@ if __name__ == "__main__":
     a.add_argument("paths", nargs="+")
     a.add_argument("--n", type=int, default=400, help="windows per run")
     a.add_argument("--repeats", type=int, default=3)
+    a.add_argument("--threads", type=int, nargs="+", default=list(THREADS), help="calling threads")
     a = a.parse_args()
+    THREADS = tuple(a.threads)
     if a.action == "fetch":
         fetch(Path(a.paths[0]))
     elif a.action == "run":
