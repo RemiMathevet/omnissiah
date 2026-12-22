@@ -518,9 +518,9 @@ impl Ndpi {
                     return Err(format!("intervalle de redémarrage {dri} non aligné sur la rangée ({mcus_rangee} MCU)"));
                 }
                 let seg_w = dri * mcu_w;
-                // ~256 lignes par tuile : une petite fenêtre ne décode que les rangées utiles (une tuile
-                // carrée de 2048-3968 px coûtait 3 x OpenSlide sur une fenêtre de 512)
-                let rangees = (256 / mcu_h).max(1);
+                // 32 lignes par tuile : une fenêtre ne décode que les rangées utiles. À 256 lignes, une
+                // fenêtre de 512 en décodait ~770 en moyenne ; sous 32, le débit à 16 fils baisse
+                let rangees = (32 / mcu_h).max(1);
                 (
                     Geom {
                         width: w,
