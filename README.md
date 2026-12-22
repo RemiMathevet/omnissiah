@@ -19,7 +19,18 @@ Omnissiah is a native Rust reimplementation of the MRXS parser and JPEG tile dec
 | JP2K-33003-1.svs | SVS (JPEG 2000) | 642 | 687 | 0.9 |
 | CMU-1.ndpi | NDPI (JPEG) | 2,071 | 1,813 | 1.1 |
 
-With **one calling thread** the ratio is 2.6-10.5×, but this is not a one-core comparison: each Omnissiah call decodes its tiles in parallel on all cores, OpenSlide on one. For one core each, run `RAYON_NUM_THREADS=1 python examples/bench_protocol.py run DIR OUT --threads 1`.
+**One calling thread.** Omnissiah is multithreaded inside each call: it decodes the tiles of a window in parallel on all cores, with no thread to manage in Python. OpenSlide is not: one call uses one core. The last column restricts Omnissiah to one core too, to compare the decoders alone. Windows/s, warm cache:
+
+| Slide | Format | Omnissiah, default (cores used) | OpenSlide (1 core) | × | × at one core each |
+|---|---|---|---|---|---|
+| CMU-1-Exported.mrxs | MIRAX (JPEG) | 2,351 (9.2) | 493 | 4.8 | 1.2 |
+| 3DHISTECH-1 | DICOM (JPEG) | 323 (2.1) | 102 | 3.2 | 1.3 |
+| CMU-1-JP2K-ICT | DICOM (JPEG 2000) | 131 (7.0) | 18 | 7.3 | 1.2 |
+| CMU-1.svs | SVS (JPEG) | 1,643 (8.6) | 166 | 9.9 | 2.9 |
+| JP2K-33003-1.svs | SVS (JPEG 2000) | 260 (7.4) | 41 | 6.3 | 1.0 |
+| CMU-1.ndpi | NDPI (JPEG) | 456 (3.6) | 189 | 2.4 | 0.7 |
+
+So the gain with one calling thread comes mostly from this internal multithreading; at one core each, Omnissiah is ahead on SVS JPEG, slightly ahead on MIRAX and DICOM, level on SVS JPEG 2000 and slower on NDPI. Reproduce with `python examples/bench_protocol.py run DIR OUT --threads 1`, adding `RAYON_NUM_THREADS=1` in front for one core each.
 
 **End-to-end, in-house pipelines.** These figures cover a whole pipeline, not decoding alone; they depend on how the pipeline called the reader and are not a speed ratio between the two libraries:
 

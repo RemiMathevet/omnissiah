@@ -22,7 +22,18 @@ qui libère le GPU pour l'inférence.
 | JP2K-33003-1.svs | SVS (JPEG 2000) | 642 | 687 | 0,9 |
 | CMU-1.ndpi | NDPI (JPEG) | 2 071 | 1 813 | 1,1 |
 
-Avec **un seul fil appelant**, le rapport est de 2,6 à 10,5×, mais ce n'est pas une comparaison à un cœur : chaque appel d'Omnissiah décode ses tuiles en parallèle sur tous les cœurs, OpenSlide sur un seul. Pour un cœur chacun : `RAYON_NUM_THREADS=1 python examples/bench_protocol.py run DIR OUT --threads 1`.
+**Un seul fil appelant.** Omnissiah est multithread à l'intérieur de chaque appel : il décode les tuiles d'une fenêtre en parallèle sur tous les cœurs, sans fil à gérer en Python. OpenSlide ne l'est pas : un appel utilise un cœur. La dernière colonne limite aussi Omnissiah à un cœur, pour comparer les seuls décodeurs. Fenêtres/s, cache chaud :
+
+| Lame | Format | Omnissiah, par défaut (cœurs utilisés) | OpenSlide (1 cœur) | × | × à un cœur chacun |
+|---|---|---|---|---|---|
+| CMU-1-Exported.mrxs | MIRAX (JPEG) | 2 351 (9,2) | 493 | 4,8 | 1,2 |
+| 3DHISTECH-1 | DICOM (JPEG) | 323 (2,1) | 102 | 3,2 | 1,3 |
+| CMU-1-JP2K-ICT | DICOM (JPEG 2000) | 131 (7,0) | 18 | 7,3 | 1,2 |
+| CMU-1.svs | SVS (JPEG) | 1 643 (8,6) | 166 | 9,9 | 2,9 |
+| JP2K-33003-1.svs | SVS (JPEG 2000) | 260 (7,4) | 41 | 6,3 | 1,0 |
+| CMU-1.ndpi | NDPI (JPEG) | 456 (3,6) | 189 | 2,4 | 0,7 |
+
+Avec un seul fil appelant, le gain vient donc surtout de ce multithread interne ; à un cœur chacun, Omnissiah est devant en SVS JPEG, légèrement devant en MIRAX et DICOM, à égalité en SVS JPEG 2000 et plus lent en NDPI. Pour reproduire : `python examples/bench_protocol.py run DIR OUT --threads 1`, précédé de `RAYON_NUM_THREADS=1` pour un cœur chacun.
 
 **De bout en bout, pipelines maison.** Ces chiffres couvrent un pipeline entier, pas le seul décodage ; ils dépendent de la façon dont le pipeline appelait le lecteur et ne sont pas un rapport de vitesse entre les deux bibliothèques :
 
