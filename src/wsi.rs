@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 use rayon::prelude::*;
 
-use crate::tile_decoder::resize_rgb;
+use crate::tile_decoder::{rendre, resize_rgb};
 use crate::{assemble_grid, encode_grid};
 
 pub(crate) type Rgb = (Vec<u8>, usize, usize);
@@ -246,7 +246,9 @@ impl WsiReader {
                     let (px, w, h) = self.b.tile(level, x as u32, y as u32)?.ok()?;
                     Some(match resize {
                         Some(s) if (w, h) != (s as usize, s as usize) => {
-                            (resize_rgb(&px, w, h, s as usize), s as usize, s as usize)
+                            let petit = resize_rgb(&px, w, h, s as usize);
+                            rendre(px);
+                            (petit, s as usize, s as usize)
                         }
                         _ => (px, w, h),
                     })
@@ -308,7 +310,6 @@ impl WsiReader {
             g.tile_w as i64,
             g.tile_h as i64,
         );
-        // ponytail: tuiles décodées l'une après l'autre ; paralléliser si de grandes fenêtres l'exigent
         let px = py.allow_threads(|| {
             assemble_grid(x, y, w, h, gw, gh, tw, th, |tx, ty| {
                 self.b.tile(level, tx, ty).and_then(Result::ok)

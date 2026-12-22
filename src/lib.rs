@@ -7,6 +7,7 @@ mod tile_decoder;
 mod wsi;
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use numpy::ndarray::{Array3, Array4};
 use numpy::{IntoPyArray, PyArray3, PyArray4, PyReadonlyArray2};
@@ -16,7 +17,7 @@ use rayon::prelude::*;
 use turbojpeg::{Compressor, Image, PixelFormat, Subsamp};
 
 use mrxs_parser::{parse_index, parse_slidedat, SlideInfo, TileIndex};
-use tile_decoder::TileDecoder;
+use tile_decoder::{rendre, TileDecoder};
 
 #[pyclass]
 struct MrxsReader {
@@ -385,31 +386,57 @@ pub(crate) fn assemble_grid(
         .flat_map(|ty| (x0.div_euclid(tw)..=((x1 - 1).div_euclid(tw))).map(move |tx| (tx, ty)))
         .filter(|&(tx, ty)| tx >= 0 && ty >= 0)
         .collect();
-    let tuiles: Vec<_> = liste
-        .par_iter()
-        .map(|&(tx, ty)| source(tx as u32, ty as u32))
-        .collect();
-    let mut buf: Option<Vec<u8>> = None;
-    for (&(tx, ty), t) in liste.iter().zip(tuiles) {
-        {
-            let Some((px, w, h)) = t else { continue };
-            let b = buf.get_or_insert_with(|| vec![255u8; ow * oh * 3]);
-            // intersection de la tuile source avec la tuile de sortie et la zone utile
-            let (ax, ay) = (tx * tw, ty * th);
-            let (cx0, cy0) = (ax.max(x0), ay.max(y0));
-            let (cx1, cy1) = ((ax + w as i64).min(x1), (ay + h as i64).min(y1));
-            if cx1 <= cx0 || cy1 <= cy0 {
-                continue;
-            }
+    // chaque tuile est recopiée dès son décodage, par le même fil : son tampon reste dans le cache du
+    // processeur et resert aussitôt. Sortie allouée à la première tuile trouvée.
+    let sortie: OnceLock<Sortie> = OnceLock::new();
+    liste.par_iter().for_each(|&(tx, ty)| {
+        let Some((px, w, h)) = source(tx as u32, ty as u32) else {
+            return;
+        };
+        let s = sortie.get_or_init(|| Sortie::blanche(ow * oh * 3));
+        // intersection de la tuile source avec la tuile de sortie et la zone utile ; bornée à la CASE
+        // tw x th : deux tuiles n'écrivent jamais les mêmes octets
+        let (ax, ay) = (tx * tw, ty * th);
+        let (cx0, cy0) = (ax.max(x0), ay.max(y0));
+        let (cx1, cy1) = (
+            (ax + (w as i64).min(tw)).min(x1),
+            (ay + (h as i64).min(th)).min(y1),
+        );
+        if cx1 > cx0 && cy1 > cy0 {
             let n = ((cx1 - cx0) * 3) as usize;
             for yy in cy0..cy1 {
                 let src = (((yy - ay) as usize) * w + (cx0 - ax) as usize) * 3;
                 let dst = (((yy - y0) as usize) * ow + (cx0 - x0) as usize) * 3;
-                b[dst..dst + n].copy_from_slice(&px[src..src + n]);
+                s.ecrire(dst, &px[src..src + n]);
             }
         }
+        rendre(px);
+    });
+    sortie.into_inner().map(|s| s.v)
+}
+
+/// Fenêtre de sortie écrite par plusieurs fils à la fois, chacun dans les cases de ses tuiles.
+struct Sortie {
+    v: Vec<u8>,
+    p: *mut u8,
+}
+
+// SAFETY: `v` n'est ni lu ni redimensionné avant la fin des écritures (`into_inner` après `for_each`),
+// et `assemble_grid` ne donne à deux fils que des plages disjointes.
+unsafe impl Send for Sortie {}
+unsafe impl Sync for Sortie {}
+
+impl Sortie {
+    fn blanche(n: usize) -> Self {
+        let mut v = vec![255u8; n];
+        let p = v.as_mut_ptr();
+        Self { v, p }
     }
-    buf
+    fn ecrire(&self, dst: usize, src: &[u8]) {
+        assert!(dst + src.len() <= self.v.len());
+        // SAFETY: plage dans les bornes (assert) et disjointe des autres écritures (cf. ci-dessus)
+        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), self.p.add(dst), src.len()) }
+    }
 }
 
 /// Grille `ncols` x `nrows` de tuiles `tile` x `tile` encodées en JPEG baseline 4:2:2, en parallèle ;

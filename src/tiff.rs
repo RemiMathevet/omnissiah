@@ -14,7 +14,7 @@ use std::path::Path;
 
 use memmap2::Mmap;
 
-use crate::tile_decoder::decode_jpeg;
+use crate::tile_decoder::{decode_jpeg, emprunter};
 use crate::wsi::{Backend, Geom, Rgb};
 
 struct Tag {
@@ -207,7 +207,7 @@ pub(crate) fn decode_j2k(data: &[u8], ycbcr: bool) -> Result<Rgb, String> {
     // OpenSlide indexe ses tables par l'octet) ; chroma sous-échantillonnée : plus proche voisin
     let o8 = |v: i32| v.clamp(0, 255) as usize;
     let t = ycbcr.then(tables_ycbcr);
-    let mut px = vec![0u8; w * h * 3];
+    let mut px = emprunter(w * h * 3); // chaque pixel est écrit ci-dessous
     let mut ix1 = vec![0usize; w];
     let mut ix2 = vec![0usize; w];
     for x in 0..w {

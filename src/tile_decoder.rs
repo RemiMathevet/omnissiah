@@ -1,10 +1,33 @@
 use memmap2::Mmap;
 use rayon::prelude::*;
+use std::cell::Cell;
 use std::fs::File;
 use std::path::PathBuf;
 use turbojpeg::{Decompressor, Image, PixelFormat};
 
 use crate::mrxs_parser::TileEntry;
+
+thread_local! {
+    /// Un tampon de pixels par fil, réutilisé d'une tuile à l'autre. Sans lui, chaque appel rendait
+    /// sa mémoire au noyau, qui la redonnait page par page (~400 défauts de page par fenêtre de 512).
+    /// Par fil et non commun : une réserve partagée promenait les tampons d'un cache à l'autre.
+    static TAMPON: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+}
+const TAMPON_MAX: usize = 4 << 20; // au-delà (octets), le tampon est libéré et non gardé
+
+/// `n` octets au contenu QUELCONQUE (restes d'une autre tuile) : à écrire en entier avant lecture.
+pub(crate) fn emprunter(n: usize) -> Vec<u8> {
+    let mut v = TAMPON.take();
+    v.resize(n, 0);
+    v
+}
+
+/// Rend le tampon au fil courant : à appeler depuis le fil qui l'a emprunté.
+pub(crate) fn rendre(v: Vec<u8>) {
+    if v.capacity() <= TAMPON_MAX {
+        TAMPON.set(v);
+    }
+}
 
 pub struct TileDecoder {
     mmaps: Vec<Option<Mmap>>,
@@ -97,7 +120,9 @@ impl TileDecoder {
 
                 if let Some(target_size) = resize {
                     if w as u32 != target_size || h as u32 != target_size {
-                        return resize_rgb(&pixels, w, h, target_size as usize);
+                        let petit = resize_rgb(&pixels, w, h, target_size as usize);
+                        rendre(pixels);
+                        return petit;
                     }
                 }
 
@@ -118,7 +143,7 @@ pub(crate) fn decode_jpeg(jpeg_data: &[u8]) -> Result<(Vec<u8>, usize, usize), S
     let width = header.width;
     let height = header.height;
     let pitch = width * 3;
-    let mut pixels = vec![0u8; height * pitch];
+    let mut pixels = emprunter(height * pitch);
 
     let image = Image {
         pixels: pixels.as_mut_slice(),
@@ -157,6 +182,15 @@ pub(crate) fn resize_rgb(pixels: &[u8], src_w: usize, src_h: usize, target_size:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tampon_taille_exacte_et_plafond() {
+        rendre(vec![7u8; 100]);
+        assert_eq!(emprunter(10).len(), 10);
+        assert_eq!(emprunter(1000).len(), 1000);
+        rendre(vec![0u8; TAMPON_MAX + 1]); // trop gros : libéré, pas gardé
+        assert_eq!(TAMPON.take().capacity(), 0);
+    }
 
     #[test]
     fn missing_data_file_is_tolerated_not_fatal() {
