@@ -39,7 +39,6 @@ Avec un seul fil appelant, le gain vient donc surtout de ce multithread interne 
 
 | Pipeline | Avec OpenSlide | Avec Omnissiah | × |
 |---|---|---|---|
-| Pipeline de tuiles multi-fils (MIRAX) | ~80 tuiles/s | ~5 500 tuiles/s | ~70 |
 | Conversion MIRAX -> DICOM, une lame maison (OpenSlide + Pillow, 16 processus) | 37,1 s | 12,6 s | 2,9 |
 | Conversion MIRAX -> DICOM, lame publique CMU-1-Exported (mêmes convertisseurs) | 15,0 s | 10,2 s | 1,5 |
 

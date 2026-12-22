@@ -36,7 +36,6 @@ So the gain with one calling thread comes mostly from this internal multithreadi
 
 | Pipeline | With OpenSlide | With Omnissiah | × |
 |---|---|---|---|
-| Multi-threaded tile pipeline (MIRAX) | ~80 tiles/s | ~5,500 tiles/s | ~70 |
 | MIRAX -> DICOM conversion, one in-house slide (OpenSlide + Pillow, 16 workers) | 37.1 s | 12.6 s | 2.9 |
 | MIRAX -> DICOM conversion, public CMU-1-Exported (same converters) | 15.0 s | 10.2 s | 1.5 |
 
