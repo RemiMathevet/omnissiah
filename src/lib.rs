@@ -119,20 +119,20 @@ impl MrxsReader {
             .enumerate()
             .map(|(i, level)| {
                 let d = PyDict::new_bound(py);
-                d.set_item("level", i).unwrap();
-                d.set_item("available", !self.level_missing[i]).unwrap();
-                d.set_item("width", level.width).unwrap();
-                d.set_item("height", level.height).unwrap();
-                d.set_item("tile_w", level.tile_w).unwrap();
-                d.set_item("tile_h", level.tile_h).unwrap();
-                d.set_item("tiles_x", level.tiles_x).unwrap();
-                d.set_item("tiles_y", level.tiles_y).unwrap();
-                d.set_item("downsample", level.downsample).unwrap();
-                d.set_item("mpp_x", level.mpp_x).unwrap();
-                d.set_item("mpp_y", level.mpp_y).unwrap();
-                d
+                d.set_item("level", i)?;
+                d.set_item("available", !self.level_missing[i])?;
+                d.set_item("width", level.width)?;
+                d.set_item("height", level.height)?;
+                d.set_item("tile_w", level.tile_w)?;
+                d.set_item("tile_h", level.tile_h)?;
+                d.set_item("tiles_x", level.tiles_x)?;
+                d.set_item("tiles_y", level.tiles_y)?;
+                d.set_item("downsample", level.downsample)?;
+                d.set_item("mpp_x", level.mpp_x)?;
+                d.set_item("mpp_y", level.mpp_y)?;
+                Ok(d)
             })
-            .collect();
+            .collect::<PyResult<_>>()?;
         dict.set_item("levels", levels_list)?;
 
         Ok(dict)
@@ -193,10 +193,24 @@ impl MrxsReader {
         let tile_w = lvl.tile_w;
         let tile_h = lvl.tile_h;
 
+        let out_h = resize.unwrap_or(tile_h) as usize;
+        let out_w = resize.unwrap_or(tile_w) as usize;
+        let expected = out_h
+            .checked_mul(out_w)
+            .and_then(|v| v.checked_mul(3))
+            .ok_or_else(|| {
+                PyErr::new::<pyo3::exceptions::PyValueError, _>("Tile size overflows memory bounds")
+            })?;
+        n.checked_mul(expected).ok_or_else(|| {
+            PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                "Batch output size overflows memory bounds",
+            )
+        })?;
+
         let entries: Vec<_> = (0..n)
             .map(|i| {
-                let x = coords[[i, 0]] as u32;
-                let y = coords[[i, 1]] as u32;
+                let x = u32::try_from(coords[[i, 0]]).ok()?;
+                let y = u32::try_from(coords[[i, 1]]).ok()?;
                 self.tile_index.levels[level].get(&(x, y)).copied()
             })
             .collect();
@@ -206,16 +220,14 @@ impl MrxsReader {
                 .decode_tiles_batch(&entries, tile_w, tile_h, resize)
         });
 
-        let out_h = resize.unwrap_or(tile_h) as usize;
-        let out_w = resize.unwrap_or(tile_w) as usize;
-
         let mut result = Array4::zeros((n, out_h, out_w, 3));
         for (i, pixels) in decoded.into_iter().enumerate() {
-            let expected = out_h * out_w * 3;
             if pixels.len() == expected {
-                result
-                    .slice_mut(numpy::ndarray::s![i, .., .., ..])
-                    .assign(&Array3::from_shape_vec((out_h, out_w, 3), pixels).unwrap());
+                if let Ok(arr) = Array3::from_shape_vec((out_h, out_w, 3), pixels) {
+                    result
+                        .slice_mut(numpy::ndarray::s![i, .., .., ..])
+                        .assign(&arr);
+                }
             }
         }
 
@@ -377,14 +389,29 @@ pub(crate) fn assemble_grid(
     th: i64,
     source: impl Fn(u32, u32) -> Option<(Vec<u8>, usize, usize)> + Sync,
 ) -> Option<Vec<u8>> {
-    let (x1, y1) = ((x0 + ow as i64).min(end_x), (y0 + oh as i64).min(end_y));
+    if ow == 0 || oh == 0 || tw <= 0 || th <= 0 {
+        return None;
+    }
+    let out_len = ow.checked_mul(oh)?.checked_mul(3)?;
+    let ow_i64 = i64::try_from(ow).ok()?;
+    let oh_i64 = i64::try_from(oh).ok()?;
+    let (x1, y1) = (
+        x0.saturating_add(ow_i64).min(end_x),
+        y0.saturating_add(oh_i64).min(end_y),
+    );
     if x1 <= x0 || y1 <= y0 {
         return None;
     }
     // tuiles touchées, décodées en parallèle (rayon ; imbriqué sans souci dans encode_grid)
-    let liste: Vec<(i64, i64)> = (y0.div_euclid(th)..=((y1 - 1).div_euclid(th)))
-        .flat_map(|ty| (x0.div_euclid(tw)..=((x1 - 1).div_euclid(tw))).map(move |tx| (tx, ty)))
-        .filter(|&(tx, ty)| tx >= 0 && ty >= 0)
+    let ty0 = y0.div_euclid(th).max(0);
+    let ty1 = (y1 - 1).div_euclid(th).min(u32::MAX as i64);
+    let tx0 = x0.div_euclid(tw).max(0);
+    let tx1 = (x1 - 1).div_euclid(tw).min(u32::MAX as i64);
+    if tx0 > tx1 || ty0 > ty1 {
+        return None;
+    }
+    let liste: Vec<(i64, i64)> = (ty0..=ty1)
+        .flat_map(|ty| (tx0..=tx1).map(move |tx| (tx, ty)))
         .collect();
     // chaque tuile est recopiée dès son décodage, par le même fil : son tampon reste dans le cache du
     // processeur et resert aussitôt. Sortie allouée à la première tuile trouvée.
@@ -393,14 +420,26 @@ pub(crate) fn assemble_grid(
         let Some((px, w, h)) = source(tx as u32, ty as u32) else {
             return;
         };
-        let s = sortie.get_or_init(|| Sortie::blanche(ow * oh * 3));
+        if w.checked_mul(h)
+            .and_then(|n| n.checked_mul(3))
+            .is_none_or(|need| px.len() < need)
+        {
+            rendre(px);
+            return;
+        }
+        let s = sortie.get_or_init(|| Sortie::blanche(out_len));
         // intersection de la tuile source avec la tuile de sortie et la zone utile ; bornée à la CASE
         // tw x th : deux tuiles n'écrivent jamais les mêmes octets
-        let (ax, ay) = (tx * tw, ty * th);
+        let (Some(ax), Some(ay)) = (tx.checked_mul(tw), ty.checked_mul(th)) else {
+            rendre(px);
+            return;
+        };
         let (cx0, cy0) = (ax.max(x0), ay.max(y0));
+        let w_cap = i64::try_from(w).unwrap_or(i64::MAX).min(tw);
+        let h_cap = i64::try_from(h).unwrap_or(i64::MAX).min(th);
         let (cx1, cy1) = (
-            (ax + (w as i64).min(tw)).min(x1),
-            (ay + (h as i64).min(th)).min(y1),
+            ax.saturating_add(w_cap).min(x1),
+            ay.saturating_add(h_cap).min(y1),
         );
         if cx1 > cx0 && cy1 > cy0 {
             let n = ((cx1 - cx0) * 3) as usize;
@@ -412,30 +451,51 @@ pub(crate) fn assemble_grid(
         }
         rendre(px);
     });
-    sortie.into_inner().map(|s| s.v)
+    sortie.into_inner().map(Sortie::into_vec)
 }
 
 /// Fenêtre de sortie écrite par plusieurs fils à la fois, chacun dans les cases de ses tuiles.
+/// Stockée en parties brutes plutôt qu'un `Vec` + `*mut u8` côte à côte : déplacer le `Vec`
+/// invaliderait le pointeur brut sous Stacked Borrows.
 struct Sortie {
-    v: Vec<u8>,
     p: *mut u8,
+    len: usize,
+    cap: usize,
 }
 
-// SAFETY: `v` n'est ni lu ni redimensionné avant la fin des écritures (`into_inner` après `for_each`),
-// et `assemble_grid` ne donne à deux fils que des plages disjointes.
+// SAFETY: le tampon n'est ni lu ni redimensionné avant la fin des écritures (`into_inner` après
+// `for_each`), et `assemble_grid` ne donne à deux fils que des plages disjointes.
 unsafe impl Send for Sortie {}
 unsafe impl Sync for Sortie {}
 
+impl Drop for Sortie {
+    fn drop(&mut self) {
+        // SAFETY: `p`, `len`, `cap` viennent d'un `Vec<u8>` via `ManuallyDrop` et personne n'y
+        // accède plus au moment du drop.
+        unsafe { drop(Vec::from_raw_parts(self.p, self.len, self.cap)) }
+    }
+}
+
 impl Sortie {
     fn blanche(n: usize) -> Self {
-        let mut v = vec![255u8; n];
-        let p = v.as_mut_ptr();
-        Self { v, p }
+        let mut v = std::mem::ManuallyDrop::new(vec![255u8; n]);
+        Self {
+            p: v.as_mut_ptr(),
+            len: v.len(),
+            cap: v.capacity(),
+        }
     }
     fn ecrire(&self, dst: usize, src: &[u8]) {
-        assert!(dst + src.len() <= self.v.len());
+        assert!(dst
+            .checked_add(src.len())
+            .is_some_and(|end| end <= self.len));
         // SAFETY: plage dans les bornes (assert) et disjointe des autres écritures (cf. ci-dessus)
         unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), self.p.add(dst), src.len()) }
+    }
+    fn into_vec(self) -> Vec<u8> {
+        let me = std::mem::ManuallyDrop::new(self);
+        // SAFETY: reprend la propriété unique du tampon sans exécuter `Drop` sur `me`.
+        unsafe { Vec::from_raw_parts(me.p, me.len, me.cap) }
     }
 }
 
@@ -449,8 +509,21 @@ pub(crate) fn encode_grid(
     optimize: bool,
     assemble: impl Fn(i64, i64) -> Option<Vec<u8>> + Sync,
 ) -> Result<Vec<Vec<u8>>, String> {
-    let blanc = jpeg(&vec![255u8; tile * tile * 3], tile, tile, quality, optimize)?;
-    (0..ncols * nrows)
+    if tile == 0 {
+        return Err("tile size must be > 0".into());
+    }
+    let total = ncols
+        .checked_mul(nrows)
+        .ok_or_else(|| "encode_grid dimensions overflow".to_string())?;
+    if total == 0 {
+        return Ok(Vec::new());
+    }
+    let blanc_len = tile
+        .checked_mul(tile)
+        .and_then(|n| n.checked_mul(3))
+        .ok_or_else(|| "tile buffer size overflow".to_string())?;
+    let blanc = jpeg(&vec![255u8; blanc_len], tile, tile, quality, optimize)?;
+    (0..total)
         .into_par_iter()
         .map(|k| match assemble((k % ncols) as i64, (k / ncols) as i64) {
             Some(b) => jpeg(&b, tile, tile, quality, optimize),
@@ -512,13 +585,16 @@ impl MrxsReader {
         end_y: i64,
     ) -> PyResult<Vec<Bound<'py, PyBytes>>> {
         self.check_level(level)?;
+        let tile_i64 = i64::try_from(tile).map_err(|_| {
+            PyErr::new::<pyo3::exceptions::PyValueError, _>("tile size overflows i64")
+        })?;
         let err = |e: String| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e);
         let out = py.allow_threads(|| {
             encode_grid(ncols, nrows, tile, quality, optimize, |c, r| {
                 self.assemble(
                     level,
-                    x0 + c * tile as i64,
-                    y0 + r * tile as i64,
+                    x0.saturating_add(c.saturating_mul(tile_i64)),
+                    y0.saturating_add(r.saturating_mul(tile_i64)),
                     tile,
                     end_x,
                     end_y,
@@ -552,6 +628,14 @@ impl MrxsReader {
             (location.1 as f64 / ds).floor() as i64,
         );
         let (w, h) = size;
+        let out_bytes = w
+            .checked_mul(h)
+            .and_then(|n| n.checked_mul(3))
+            .ok_or_else(|| {
+                PyErr::new::<pyo3::exceptions::PyValueError, _>(
+                    "Region size overflows memory bounds",
+                )
+            })?;
         let px = py.allow_threads(|| {
             let lvl = &self.slide_info.levels[level];
             assemble_grid(
@@ -570,9 +654,9 @@ impl MrxsReader {
                 },
             )
         });
-        let px = px.unwrap_or_else(|| vec![255u8; w * h * 3]);
+        let px = px.unwrap_or_else(|| vec![255u8; out_bytes]);
         Ok(Array3::from_shape_vec((h, w, 3), px)
-            .unwrap()
+            .map_err(|e| PyErr::new::<pyo3::exceptions::PyRuntimeError, _>(e.to_string()))?
             .into_pyarray_bound(py))
     }
 }
@@ -583,4 +667,85 @@ fn omnissiah(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<wsi::WsiReader>()?;
     m.add("DicomReader", m.getattr("WsiReader")?)?; // alias v2.1 initiale
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn assemble_grid_stitches_tiles_with_white_background() {
+        let out = assemble_grid(2, 1, 6, 4, 7, 5, 4, 4, |tx, ty| match (tx, ty) {
+            (0, 0) => Some((vec![10u8; 4 * 4 * 3], 4, 4)),
+            (1, 0) => Some((vec![20u8; 4 * 4 * 3], 4, 4)),
+            _ => None,
+        })
+        .expect("should produce assembled pixels");
+        assert_eq!(out.len(), 6 * 4 * 3);
+        // x=2..4 -> tile (0,0) value 10; x=4..7 (clamped at end_x=7 -> col 4) -> tile (1,0) value 20; col 5 -> white
+        assert_eq!(&out[0..3], &[10, 10, 10]);
+        assert_eq!(&out[2 * 3..3 * 3], &[20, 20, 20]);
+        assert_eq!(&out[5 * 3..6 * 3], &[255, 255, 255]);
+        // y=4 (row 3 in output) is beyond tile (0,0) height 4 -> white
+        assert_eq!(&out[3 * 6 * 3..3 * 6 * 3 + 3], &[255, 255, 255]);
+    }
+
+    #[test]
+    fn assemble_grid_does_not_wrap_large_coords_to_tile_zero() {
+        let huge_x = (u32::MAX as i64 + 1) * 256;
+        let called = std::sync::atomic::AtomicBool::new(false);
+        let out = assemble_grid(huge_x, 0, 16, 16, i64::MAX, i64::MAX, 256, 256, |tx, ty| {
+            called.store(true, std::sync::atomic::Ordering::Relaxed);
+            if tx == 0 && ty == 0 {
+                Some((vec![42u8; 256 * 256 * 3], 256, 256))
+            } else {
+                None
+            }
+        });
+        assert!(out.is_none());
+        assert!(!called.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn assemble_grid_handles_edge_and_corrupt_inputs() {
+        assert!(assemble_grid(0, 0, 0, 10, 100, 100, 16, 16, |_, _| None).is_none());
+        assert!(assemble_grid(0, 0, 10, 10, 100, 100, 0, 16, |_, _| None).is_none());
+        assert!(assemble_grid(-100, -100, 10, 10, 100, 100, 16, 16, |_, _| {
+            panic!("negative tile coordinates must not be queried")
+        })
+        .is_none());
+        assert!(assemble_grid(0, 0, usize::MAX, 2, 100, 100, 16, 16, |_, _| None).is_none());
+        // Short buffer from corrupt source must be ignored without panicking
+        let out = assemble_grid(0, 0, 4, 4, 16, 16, 4, 4, |_, _| Some((vec![1u8; 3], 4, 4)));
+        assert!(out.is_none());
+    }
+
+    #[test]
+    fn encode_grid_validates_dimensions_and_encodes() {
+        assert!(encode_grid(1, 1, 0, 80, false, |_, _| None).is_err());
+        assert!(encode_grid(usize::MAX, 2, 8, 80, false, |_, _| None).is_err());
+        assert!(encode_grid(1, 1, usize::MAX, 80, false, |_, _| None).is_err());
+        assert_eq!(
+            encode_grid(0, 3, 8, 80, false, |_, _| None).unwrap().len(),
+            0
+        );
+        assert_eq!(
+            encode_grid(3, 0, 8, 80, false, |_, _| None).unwrap().len(),
+            0
+        );
+
+        let tiles = encode_grid(2, 1, 16, 80, false, |c, _| {
+            if c == 0 {
+                Some(vec![128u8; 16 * 16 * 3])
+            } else {
+                None
+            }
+        })
+        .unwrap();
+        assert_eq!(tiles.len(), 2);
+        let (_, w0, h0) = tile_decoder::decode_jpeg(&tiles[0]).unwrap();
+        let (_, w1, h1) = tile_decoder::decode_jpeg(&tiles[1]).unwrap();
+        assert_eq!((w0, h0), (16, 16));
+        assert_eq!((w1, h1), (16, 16));
+    }
 }

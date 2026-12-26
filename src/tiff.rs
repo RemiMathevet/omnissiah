@@ -57,21 +57,36 @@ fn pages(b: &[u8]) -> Result<Vec<Page>, String> {
         (rd(b, 4, 4) as usize, 12, 2, 4)
     };
     let mut out = Vec::new();
-    while off != 0 && off + cnt_n <= b.len() && out.len() < 1000 {
-        let n = rd(b, off, cnt_n) as usize;
+    while off != 0 && off.checked_add(cnt_n).is_some_and(|e| e <= b.len()) && out.len() < 1000 {
+        let n = usize::try_from(rd(b, off, cnt_n)).map_err(|_| "IFD tronqué".to_string())?;
+        let entries_start = off + cnt_n;
+        let next_off_pos = n
+            .checked_mul(ent)
+            .and_then(|bytes| entries_start.checked_add(bytes))
+            .ok_or_else(|| "IFD hors du fichier".to_string())?;
+        if next_off_pos
+            .checked_add(val_n)
+            .is_none_or(|end| end > b.len())
+        {
+            return Err("IFD tronqué".into());
+        }
         let mut page = Page::new();
         for i in 0..n {
-            let e = off + cnt_n + i * ent;
+            let e = entries_start + i * ent;
             let (tag, typ) = (rd(b, e, 2) as u16, rd(b, e + 2, 2) as u16);
             let count = rd(b, e + 4, val_n);
-            let size = type_size(typ) * count as usize;
+            let size = usize::try_from(count)
+                .ok()
+                .and_then(|c| c.checked_mul(type_size(typ)))
+                .ok_or_else(|| format!("taille de balise {tag} invalide"))?;
             let v = e + 4 + val_n;
             let p = if size <= val_n {
                 v
             } else {
-                rd(b, v, val_n) as usize
+                usize::try_from(rd(b, v, val_n))
+                    .map_err(|_| format!("balise {tag} hors du fichier"))?
             };
-            if p + size > b.len() {
+            if p.checked_add(size).is_none_or(|end| end > b.len()) {
                 return Err(format!("balise {tag} hors du fichier"));
             }
             page.insert(
@@ -84,7 +99,7 @@ fn pages(b: &[u8]) -> Result<Vec<Page>, String> {
             );
         }
         out.push(page);
-        off = rd(b, off + cnt_n + n * ent, val_n) as usize;
+        off = usize::try_from(rd(b, next_off_pos, val_n)).unwrap_or(usize::MAX);
     }
     Ok(out)
 }
@@ -105,10 +120,30 @@ fn num(p: &Page, tag: u16) -> Option<u64> {
 fn real(p: &Page, tag: u16) -> Option<f64> {
     let t = p.get(&tag)?;
     Some(match t.typ {
-        5 => rd(&t.raw, 0, 4) as f64 / rd(&t.raw, 4, 4) as f64,
-        10 => rd(&t.raw, 0, 4) as u32 as i32 as f64 / rd(&t.raw, 4, 4) as u32 as i32 as f64,
-        11 => f32::from_bits(rd(&t.raw, 0, 4) as u32) as f64,
-        12 => f64::from_bits(rd(&t.raw, 0, 8)),
+        5 => {
+            if t.raw.len() < 8 {
+                return None;
+            }
+            rd(&t.raw, 0, 4) as f64 / rd(&t.raw, 4, 4) as f64
+        }
+        10 => {
+            if t.raw.len() < 8 {
+                return None;
+            }
+            rd(&t.raw, 0, 4) as u32 as i32 as f64 / rd(&t.raw, 4, 4) as u32 as i32 as f64
+        }
+        11 => {
+            if t.raw.len() < 4 {
+                return None;
+            }
+            f32::from_bits(rd(&t.raw, 0, 4) as u32) as f64
+        }
+        12 => {
+            if t.raw.len() < 8 {
+                return None;
+            }
+            f64::from_bits(rd(&t.raw, 0, 8))
+        }
         _ => num(p, tag)? as f64,
     })
 }
@@ -170,21 +205,33 @@ fn bandes(b: &[u8], p: &Page) -> Result<Rgb, String> {
         num(p, IMAGE_WIDTH).unwrap_or(0) as usize,
         num(p, IMAGE_LENGTH).unwrap_or(0) as usize,
     );
+    if w == 0 || h == 0 {
+        return Err("image associée de dimensions nulles".into());
+    }
     if num(p, COMPRESSION) != Some(7) {
         return Err("image associée non JPEG".into());
     }
+    let total = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(3))
+        .ok_or_else(|| "dimensions d'image associée hors limites".to_string())?;
     let tables = p.get(&JPEG_TABLES).map(|t| t.raw.as_slice()).unwrap_or(&[]);
     let rgb = num(p, PHOTOMETRIC) == Some(2);
-    let mut px = Vec::with_capacity(w * h * 3);
+    let mut px = Vec::with_capacity(total);
     for (o, n) in nums(p, STRIP_OFFSETS).into_iter().zip(nums(p, STRIP_BYTES)) {
-        let (s, sw, sh) =
-            decode_jpeg(&jpeg_complet(tables, &b[o as usize..(o + n) as usize], rgb))?;
+        let start = usize::try_from(o).map_err(|_| "bande hors du fichier".to_string())?;
+        let len = usize::try_from(n).map_err(|_| "bande hors du fichier".to_string())?;
+        let end = start
+            .checked_add(len)
+            .filter(|&e| e <= b.len())
+            .ok_or_else(|| "bande hors du fichier".to_string())?;
+        let (s, sw, sh) = decode_jpeg(&jpeg_complet(tables, &b[start..end], rgb))?;
         if sw != w {
             return Err("bande de largeur inattendue".into());
         }
         px.extend_from_slice(&s[..sw * sh * 3]);
     }
-    px.truncate(w * h * 3);
+    px.truncate(total);
     let h = px.len() / (w * 3);
     Ok((px, w, h))
 }
@@ -202,15 +249,30 @@ pub(crate) fn decode_j2k(data: &[u8], ycbcr: bool) -> Result<Rgb, String> {
         .iter()
         .map(|k| (k.width() as usize, k.height() as usize))
         .collect();
+    if dims.iter().any(|&(cw, ch)| cw == 0 || ch == 0) {
+        return Err("JPEG 2000 à composante de dimension nulle".into());
+    }
     let (d0, d1, d2) = (c[0].data(), c[1].data(), c[2].data());
+    for (data, (cw, ch)) in [(d0, dims[0]), (d1, dims[1]), (d2, dims[2])] {
+        let need = cw
+            .checked_mul(ch)
+            .ok_or_else(|| "dimensions JPEG 2000 hors limites".to_string())?;
+        if data.len() < need {
+            return Err("JPEG 2000 à composante tronquée".into());
+        }
+    }
+    let total = w
+        .checked_mul(h)
+        .and_then(|n| n.checked_mul(3))
+        .ok_or_else(|| "dimensions JPEG 2000 hors limites".to_string())?;
     // composantes bornées à 0..255 AVANT conversion (le JPEG 2000 avec perte peut déborder ;
     // OpenSlide indexe ses tables par l'octet) ; chroma sous-échantillonnée : plus proche voisin
     let o8 = |v: i32| v.clamp(0, 255) as usize;
     // Chroma sous-échantillonnée : ce sont forcément des composantes YCbCr, quoi que dise l'étiquette.
     // D'anciennes conversions DICOM d'Aperio 33003 s'annoncent YBR_ICT (OpenSlide #772) : verre rouge sinon.
-    let ycbcr = ycbcr || dims[1] != dims[0];
+    let ycbcr = ycbcr || dims[1] != dims[0] || dims[2] != dims[0];
     let t = ycbcr.then(tables_ycbcr);
-    let mut px = emprunter(w * h * 3); // chaque pixel est écrit ci-dessous
+    let mut px = emprunter(total); // chaque pixel est écrit ci-dessous
     let mut ix1 = vec![0usize; w];
     let mut ix2 = vec![0usize; w];
     for x in 0..w {
@@ -306,13 +368,18 @@ impl Svs {
                 if !matches!(comp, 7 | 33003 | 33005) {
                     return Err(format!("compression {comp} non prise en charge"));
                 }
+                let tile_w = num(&p, TILE_WIDTH).unwrap_or(0) as u32;
+                let tile_h = num(&p, TILE_LENGTH).unwrap_or(0) as u32;
+                if w == 0 || h == 0 || tile_w == 0 || tile_h == 0 {
+                    return Err("niveau SVS à dimensions ou tuiles nulles".into());
+                }
                 let ds = niv.first().map_or(1.0, |(g, _)| g.width as f64 / w as f64);
                 niv.push((
                     Geom {
                         width: w,
                         height: h,
-                        tile_w: num(&p, TILE_WIDTH).unwrap() as u32,
-                        tile_h: num(&p, TILE_LENGTH).unwrap_or(0) as u32,
+                        tile_w,
+                        tile_h,
                         mpp_x: mpp * ds,
                         mpp_y: mpp * ds,
                     },
@@ -365,10 +432,14 @@ impl Svs {
         if tx >= g.tiles_x() || ty >= g.tiles_y() {
             return None;
         }
-        let k = (ty * g.tiles_x() + tx) as usize;
+        let k = (ty as usize)
+            .checked_mul(g.tiles_x() as usize)?
+            .checked_add(tx as usize)?;
         let l = &self.lv[level];
-        let (o, n) = (*l.offsets.get(k)? as usize, *l.bytes.get(k)? as usize);
-        (n > 0 && o + n <= self.m.len()).then(|| &self.m[o..o + n])
+        let o = usize::try_from(*l.offsets.get(k)?).ok()?;
+        let n = usize::try_from(*l.bytes.get(k)?).ok()?;
+        let end = o.checked_add(n)?;
+        (n > 0 && end <= self.m.len()).then(|| &self.m[o..end])
     }
 }
 
@@ -455,13 +526,16 @@ impl Ndpi {
                 num(&p, STRIP_OFFSETS).unwrap_or(0) as usize,
                 num(&p, STRIP_BYTES).unwrap_or(0) as usize,
             );
+            let strip_ok = o.checked_add(n).is_some_and(|end| end <= m.len());
             if real(&p, NDPI_SOURCE_LENS) == Some(-1.0) {
-                macro_ = Some((o, n));
+                if strip_ok && n > 0 {
+                    macro_ = Some((o, n));
+                }
                 continue;
             }
             if real(&p, NDPI_Z_OFFSET).unwrap_or(0.0) != 0.0
                 || num(&p, COMPRESSION) != Some(7)
-                || o + n > m.len()
+                || !strip_ok
             {
                 continue;
             }
@@ -469,11 +543,16 @@ impl Ndpi {
                 num(&p, IMAGE_WIDTH).unwrap_or(0),
                 num(&p, IMAGE_LENGTH).unwrap_or(0),
             );
+            if w == 0 || h == 0 || w > u32::MAX as u64 || h > u32::MAX as u64 {
+                continue;
+            }
             let unite = match num(&p, RESOLUTION_UNIT) {
                 Some(3) => 10_000.0,
                 _ => 25_400.0,
             };
-            let mpp = real(&p, X_RESOLUTION).map_or(0.0, |r| unite / r);
+            let mpp = real(&p, X_RESOLUTION)
+                .filter(|&r| r > 0.0)
+                .map_or(0.0, |r| unite / r);
             let jpeg = &m[o..o + n];
             let starts: Vec<usize> = nums(&p, NDPI_MCU_STARTS)
                 .into_iter()
@@ -502,13 +581,26 @@ impl Ndpi {
                     },
                 )
             } else {
+                if starts[0] > jpeg.len() {
+                    return Err("en-tête NDPI hors du flux JPEG".into());
+                }
                 let entete = jpeg[..starts[0]].to_vec();
                 let sof = marqueur(&entete, 0xC0).ok_or("SOF0 absent")? + 5;
+                if sof + 5 > entete.len() {
+                    return Err("SOF0 tronqué".into());
+                }
                 let dri = marqueur(&entete, 0xDD)
-                    .map(|p| rd_be(&entete, p + 4))
+                    .filter(|&pos| pos + 6 <= entete.len())
+                    .map(|pos| rd_be(&entete, pos + 4))
                     .ok_or("DRI absent")? as u32;
+                if dri == 0 {
+                    return Err("intervalle de redémarrage nul".into());
+                }
                 // MCU = 8 x facteurs d'échantillonnage maximaux
                 let nc = entete[sof + 4] as usize;
+                if sof + 5 + 3 * nc > entete.len() {
+                    return Err("SOF0 composantes tronquées".into());
+                }
                 let (mut hs, mut vs) = (1u32, 1u32);
                 for c in 0..nc {
                     let f = entete[sof + 6 + 3 * c];
@@ -520,16 +612,21 @@ impl Ndpi {
                 if mcus_rangee % dri != 0 {
                     return Err(format!("intervalle de redémarrage {dri} non aligné sur la rangée ({mcus_rangee} MCU)"));
                 }
-                let seg_w = dri * mcu_w;
+                let seg_w = dri
+                    .checked_mul(mcu_w)
+                    .ok_or("largeur de tuile NDPI hors limites")?;
                 // 32 lignes par tuile : une fenêtre ne décode que les rangées utiles. À 256 lignes, une
                 // fenêtre de 512 en décodait ~770 en moyenne ; sous 32, le débit à 16 fils baisse
                 let rangees = (32 / mcu_h).max(1);
+                let tile_h = rangees
+                    .checked_mul(mcu_h)
+                    .ok_or("hauteur de tuile NDPI hors limites")?;
                 (
                     Geom {
                         width: w,
                         height: h,
                         tile_w: seg_w,
-                        tile_h: rangees * mcu_h,
+                        tile_h,
                         mpp_x: mpp,
                         mpp_y: mpp,
                     },
@@ -581,9 +678,19 @@ impl Ndpi {
         v[l.sof..l.sof + 2].copy_from_slice(&(h as u16).to_be_bytes());
         v[l.sof + 2..l.sof + 4].copy_from_slice(&(w as u16).to_be_bytes());
         for (i, r) in (r0..r1).enumerate() {
-            let s = (r * l.par_rangee + tx) as usize;
+            let s = (r as usize)
+                .checked_mul(l.par_rangee as usize)?
+                .checked_add(tx as usize)?;
             let a = *l.starts.get(s)?;
-            let z = l.starts.get(s + 1).map_or(l.longueur, |&x| x) - 2; // avant RSTn / EOI
+            let z = l
+                .starts
+                .get(s + 1)
+                .copied()
+                .unwrap_or(l.longueur)
+                .checked_sub(2)?; // avant RSTn / EOI
+            if a > z || z > j.len() {
+                return None;
+            }
             if i > 0 {
                 v.extend_from_slice(&[0xFF, 0xD0 + ((i - 1) % 8) as u8]);
             }
@@ -614,5 +721,122 @@ impl Backend for Ndpi {
     fn read_associated(&self, name: &str) -> Option<Result<Rgb, String>> {
         let (o, n) = self.macro_.filter(|_| name == "macro")?;
         Some(decode_jpeg(&self.m[o..o + n]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_classic_tiff(entries: &[(u16, u16, u32, u32)]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(b"II");
+        buf.extend_from_slice(&42u16.to_le_bytes());
+        buf.extend_from_slice(&8u32.to_le_bytes());
+        buf.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for &(tag, typ, count, val) in entries {
+            buf.extend_from_slice(&tag.to_le_bytes());
+            buf.extend_from_slice(&typ.to_le_bytes());
+            buf.extend_from_slice(&count.to_le_bytes());
+            buf.extend_from_slice(&val.to_le_bytes());
+        }
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf
+    }
+
+    #[test]
+    fn pages_rejects_truncated_ifd_and_overflow() {
+        // Classic TIFF declaring 100 entries in a 16-byte buffer
+        let mut trunc = Vec::new();
+        trunc.extend_from_slice(b"II");
+        trunc.extend_from_slice(&42u16.to_le_bytes());
+        trunc.extend_from_slice(&8u32.to_le_bytes());
+        trunc.extend_from_slice(&100u16.to_le_bytes());
+        trunc.extend_from_slice(&[0u8; 6]);
+        assert!(pages(&trunc).is_err());
+
+        // BigTIFF with huge tag count causing type_size * count overflow
+        let mut big = Vec::new();
+        big.extend_from_slice(b"II");
+        big.extend_from_slice(&43u16.to_le_bytes());
+        big.extend_from_slice(&8u16.to_le_bytes());
+        big.extend_from_slice(&0u16.to_le_bytes());
+        big.extend_from_slice(&16u64.to_le_bytes()); // IFD at 16
+        big.extend_from_slice(&1u64.to_le_bytes()); // 1 entry
+        big.extend_from_slice(&256u16.to_le_bytes()); // tag
+        big.extend_from_slice(&16u16.to_le_bytes()); // LONG8 (size 8)
+        big.extend_from_slice(&(u64::MAX / 2).to_le_bytes()); // count overflows * 8
+        big.extend_from_slice(&0u64.to_le_bytes()); // value/offset
+        big.extend_from_slice(&0u64.to_le_bytes()); // next IFD
+        assert!(pages(&big).is_err());
+    }
+
+    #[test]
+    fn real_handles_empty_rational_without_panic() {
+        let buf = make_classic_tiff(&[(X_RESOLUTION, 5, 0, 0), (NDPI_SOURCE_LENS, 12, 0, 0)]);
+        let ps = pages(&buf).unwrap();
+        assert_eq!(real(&ps[0], X_RESOLUTION), None);
+        assert_eq!(real(&ps[0], NDPI_SOURCE_LENS), None);
+    }
+
+    #[test]
+    fn bandes_rejects_zero_dims_and_oob_strips() {
+        let buf = make_classic_tiff(&[
+            (IMAGE_WIDTH, 4, 1, 0),
+            (IMAGE_LENGTH, 4, 1, 10),
+            (COMPRESSION, 3, 1, 7),
+        ]);
+        let ps = pages(&buf).unwrap();
+        assert!(bandes(&buf, &ps[0]).is_err());
+
+        let oob = make_classic_tiff(&[
+            (IMAGE_WIDTH, 4, 1, 8),
+            (IMAGE_LENGTH, 4, 1, 8),
+            (COMPRESSION, 3, 1, 7),
+            (STRIP_OFFSETS, 4, 1, 9999),
+            (STRIP_BYTES, 4, 1, 50),
+        ]);
+        let ps = pages(&oob).unwrap();
+        assert!(bandes(&oob, &ps[0]).is_err());
+    }
+
+    #[test]
+    fn svs_rejects_zero_tile_dimensions() {
+        let path = std::env::temp_dir().join("omnissiah_bad_svs.svs");
+        let buf = make_classic_tiff(&[
+            (IMAGE_WIDTH, 4, 1, 100),
+            (IMAGE_LENGTH, 4, 1, 100),
+            (COMPRESSION, 3, 1, 7),
+            (TILE_WIDTH, 4, 1, 0),
+            (TILE_LENGTH, 4, 1, 256),
+        ]);
+        std::fs::write(&path, buf).unwrap();
+        assert!(Svs::open(&path).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn ndpi_rejects_dri_zero_and_oob_macro() {
+        // Minimal JPEG header with SOF0 and DRI = 0
+        let mut jpeg = vec![
+            0xFF, 0xD8, // SOI
+            0xFF, 0xC0, 0x00, 0x11, 8, 0, 16, 0, 16, 3, 1, 0x11, 0, 2, 0x11, 1, 3, 0x11, 1, 0xFF,
+            0xDD, 0x00, 0x04, 0x00, 0x00, // DRI = 0
+            0xFF, 0xD9,
+        ];
+        let mut tiff = make_classic_tiff(&[
+            (IMAGE_WIDTH, 4, 1, 16),
+            (IMAGE_LENGTH, 4, 1, 16),
+            (COMPRESSION, 3, 1, 7),
+            (STRIP_OFFSETS, 4, 1, 100),
+            (STRIP_BYTES, 4, 1, jpeg.len() as u32),
+            (NDPI_MCU_STARTS, 4, 1, (jpeg.len() - 2) as u32),
+        ]);
+        tiff.resize(100, 0);
+        tiff.append(&mut jpeg);
+        let path = std::env::temp_dir().join("omnissiah_bad_ndpi.ndpi");
+        std::fs::write(&path, tiff).unwrap();
+        assert!(Ndpi::open(&path).is_err());
+        let _ = std::fs::remove_file(&path);
     }
 }
