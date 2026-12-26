@@ -29,10 +29,10 @@ pub(crate) struct Geom {
 
 impl Geom {
     pub fn tiles_x(&self) -> u32 {
-        (self.width as u32).div_ceil(self.tile_w)
+        self.width.div_ceil(self.tile_w as u64) as u32
     }
     pub fn tiles_y(&self) -> u32 {
-        (self.height as u32).div_ceil(self.tile_h)
+        self.height.div_ceil(self.tile_h as u64) as u32
     }
 }
 
@@ -236,14 +236,20 @@ impl WsiReader {
             resize.unwrap_or(g.tile_h) as usize,
             resize.unwrap_or(g.tile_w) as usize,
         );
-        let xy: Vec<(i64, i64)> = (0..c.shape()[0]).map(|i| (c[[i, 0]], c[[i, 1]])).collect();
+        let n_tiles = c.shape()[0];
+        n_tiles
+            .checked_mul(oh)
+            .and_then(|v| v.checked_mul(ow))
+            .and_then(|v| v.checked_mul(3))
+            .ok_or_else(|| PyValueError::new_err("Batch output size overflows memory bounds"))?;
+        let xy: Vec<(i64, i64)> = (0..n_tiles).map(|i| (c[[i, 0]], c[[i, 1]])).collect();
         let dec: Vec<Option<Rgb>> = py.allow_threads(|| {
             xy.par_iter()
                 .map(|&(x, y)| {
-                    if x < 0 || y < 0 {
+                    let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
                         return None;
-                    }
-                    let (px, w, h) = self.b.tile(level, x as u32, y as u32)?.ok()?;
+                    };
+                    let (px, w, h) = self.b.tile(level, x, y)?.ok()?;
                     Some(match resize {
                         Some(s) if (w, h) != (s as usize, s as usize) => {
                             let petit = resize_rgb(&px, w, h, s as usize);
@@ -258,10 +264,11 @@ impl WsiReader {
         let mut out = Array4::zeros((xy.len(), oh, ow, 3));
         for (i, t) in dec.into_iter().enumerate() {
             if let Some((px, w, h)) = t {
-                let a = Array3::from_shape_vec((h, w, 3), px).unwrap();
-                let (h, w) = (h.min(oh), w.min(ow));
-                out.slice_mut(numpy::ndarray::s![i, ..h, ..w, ..])
-                    .assign(&a.slice(numpy::ndarray::s![..h, ..w, ..]));
+                if let Ok(a) = Array3::from_shape_vec((h, w, 3), px) {
+                    let (h, w) = (h.min(oh), w.min(ow));
+                    out.slice_mut(numpy::ndarray::s![i, ..h, ..w, ..])
+                        .assign(&a.slice(numpy::ndarray::s![..h, ..w, ..]));
+                }
             }
         }
         Ok(out.into_pyarray_bound(py))
@@ -304,6 +311,10 @@ impl WsiReader {
             (location.1 as f64 / ds).floor() as i64,
         );
         let (w, h) = size;
+        let out_bytes = w
+            .checked_mul(h)
+            .and_then(|n| n.checked_mul(3))
+            .ok_or_else(|| PyValueError::new_err("Region size overflows memory bounds"))?;
         let (gw, gh, tw, th) = (
             g.width as i64,
             g.height as i64,
@@ -315,9 +326,9 @@ impl WsiReader {
                 self.b.tile(level, tx, ty).and_then(Result::ok)
             })
         });
-        let px = px.unwrap_or_else(|| vec![255u8; w * h * 3]);
+        let px = px.unwrap_or_else(|| vec![255u8; out_bytes]);
         Ok(Array3::from_shape_vec((h, w, 3), px)
-            .unwrap()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
             .into_pyarray_bound(py))
     }
 
@@ -354,12 +365,14 @@ impl WsiReader {
         end_y: i64,
     ) -> PyResult<Vec<Bound<'py, PyBytes>>> {
         self.geom(level)?;
+        let tile_i64 =
+            i64::try_from(tile).map_err(|_| PyValueError::new_err("tile size overflows i64"))?;
         let out = py.allow_threads(|| {
             encode_grid(ncols, nrows, tile, quality, optimize, |c, r| {
                 self.assemble(
                     level,
-                    x0 + c * tile as i64,
-                    y0 + r * tile as i64,
+                    x0.saturating_add(c.saturating_mul(tile_i64)),
+                    y0.saturating_add(r.saturating_mul(tile_i64)),
                     tile,
                     end_x,
                     end_y,

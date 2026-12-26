@@ -7,8 +7,12 @@ edition = "2021"
 name = "omnissiah"
 crate-type = ["cdylib"]
 
+[features]
+default = ["extension-module"]
+extension-module = ["pyo3/extension-module"]
+
 [dependencies]
-pyo3 = { version = "0.22", features = ["extension-module", "multiple-pymethods"] }
+pyo3 = { version = "0.22", features = ["multiple-pymethods"] }
 numpy = "0.22"
 rayon = "1.10"
 turbojpeg = { version = "1", default-features = false, features = ["cmake", "pkg-config", "require-simd"] }

@@ -108,7 +108,7 @@ fn get_ini_f64(ini: &IniData, section: &str, key: &str) -> Result<f64, String> {
 
 pub fn parse_slidedat(mrxs_path: &Path) -> Result<SlideInfo, String> {
     let path_str = mrxs_path.to_str().ok_or("Invalid path encoding")?;
-    if !path_str.to_lowercase().ends_with(".mrxs") {
+    if path_str.len() < 5 || !path_str[path_str.len() - 5..].eq_ignore_ascii_case(".mrxs") {
         return Err("File does not have .mrxs extension".into());
     }
 
@@ -121,6 +121,9 @@ pub fn parse_slidedat(mrxs_path: &Path) -> Result<SlideInfo, String> {
     let slide_id = get_ini_str(&ini, "GENERAL", "SLIDE_ID")?.to_string();
     let images_x = get_ini_u32(&ini, "GENERAL", "IMAGENUMBER_X")?;
     let images_y = get_ini_u32(&ini, "GENERAL", "IMAGENUMBER_Y")?;
+    if images_x == 0 || images_y == 0 {
+        return Err("IMAGENUMBER_X and IMAGENUMBER_Y must be > 0".into());
+    }
     let objective_magnification = get_ini_u32(&ini, "GENERAL", "OBJECTIVE_MAGNIFICATION")?;
     let image_divisions: u32 = ini
         .get("GENERAL")
@@ -148,22 +151,25 @@ pub fn parse_slidedat(mrxs_path: &Path) -> Result<SlideInfo, String> {
 
     let count_key = format!("HIER_{}_COUNT", slide_zoom_hier);
     let zoom_levels = get_ini_u32(&ini, "HIERARCHICAL", &count_key)?;
+    if zoom_levels == 0 {
+        return Err(format!("{} must be > 0", count_key));
+    }
 
-    let mut section_names = Vec::with_capacity(zoom_levels as usize);
+    let mut section_names = Vec::with_capacity((zoom_levels as usize).min(1024));
     for i in 0..zoom_levels {
         let key = format!("HIER_{}_VAL_{}_SECTION", slide_zoom_hier, i);
         section_names.push(get_ini_str(&ini, "HIERARCHICAL", &key)?.to_string());
     }
 
     let file_count = get_ini_u32(&ini, "DATAFILE", "FILE_COUNT")?;
-    let mut data_file_paths = Vec::with_capacity(file_count as usize);
+    let mut data_file_paths = Vec::with_capacity((file_count as usize).min(1024));
     for i in 0..file_count {
         let key = format!("FILE_{}", i);
         let filename = get_ini_str(&ini, "DATAFILE", &key)?;
         data_file_paths.push(dirname.join(filename));
     }
 
-    let mut levels = Vec::with_capacity(zoom_levels as usize);
+    let mut levels = Vec::with_capacity(section_names.len());
     let mut total_concat_exponent: u32 = 0;
 
     let tile_w_0 = get_ini_u32(&ini, &section_names[0], "DIGITIZER_WIDTH")?;
@@ -173,11 +179,18 @@ pub fn parse_slidedat(mrxs_path: &Path) -> Result<SlideInfo, String> {
 
     for sec in section_names.iter().take(zoom_levels as usize) {
         let concat_exp = get_ini_u32(&ini, sec, "IMAGE_CONCAT_FACTOR")?;
-        total_concat_exponent += concat_exp;
-        let image_concat = 1u32 << total_concat_exponent;
+        total_concat_exponent = total_concat_exponent
+            .checked_add(concat_exp)
+            .ok_or_else(|| format!("IMAGE_CONCAT_FACTOR overflow at {}", sec))?;
+        let image_concat = 1u32
+            .checked_shl(total_concat_exponent)
+            .ok_or_else(|| format!("IMAGE_CONCAT_FACTOR shift overflow at {}", sec))?;
 
         let tile_w = get_ini_u32(&ini, sec, "DIGITIZER_WIDTH")?;
         let tile_h = get_ini_u32(&ini, sec, "DIGITIZER_HEIGHT")?;
+        if tile_w == 0 || tile_h == 0 {
+            return Err(format!("DIGITIZER_WIDTH/HEIGHT must be > 0 at {}", sec));
+        }
         let mpp_x = get_ini_f64(&ini, sec, "MICROMETER_PER_PIXEL_X")?;
         let mpp_y = get_ini_f64(&ini, sec, "MICROMETER_PER_PIXEL_Y")?;
         let overlap_x = get_ini_f64(&ini, sec, "OVERLAP_X")?;
@@ -310,7 +323,8 @@ fn get_nonhier_val_offset(
             found_count = count;
             break;
         }
-        offset += count as i32;
+        let count_i32 = i32::try_from(count).ok()?;
+        offset = offset.checked_add(count_i32)?;
     }
 
     let name_index = found_index?;
@@ -321,7 +335,7 @@ fn get_nonhier_val_offset(
         if val == target_value {
             return Some(offset);
         }
-        offset += 1;
+        offset = offset.checked_add(1)?;
     }
 
     None
@@ -485,12 +499,22 @@ fn read_nonhier_record(
     f.seek(SeekFrom::Start(nonhier_root))
         .map_err(|e| format!("Cannot seek to nonhier root: {}", e))?;
 
+    if record_no < 0 {
+        return Err("Invalid negative nonhier record_no".into());
+    }
     let ptr = read_le_i32(f)?;
     if ptr < 0 {
         return Err("Invalid nonhier root pointer".into());
     }
 
-    f.seek(SeekFrom::Start(ptr as u64 + 4 * record_no as u64))
+    let rec_off = (ptr as u64)
+        .checked_add(
+            (record_no as u64)
+                .checked_mul(4)
+                .ok_or("Nonhier offset overflow")?,
+        )
+        .ok_or("Nonhier offset overflow")?;
+    f.seek(SeekFrom::Start(rec_off))
         .map_err(|e| format!("Cannot seek to nonhier record pointer: {}", e))?;
 
     let record_ptr = read_le_i32(f)?;
@@ -549,4 +573,65 @@ fn read_nonhier_record(
         offset: position as u64,
         length: size as u32,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_slide(name: &str, ini: &str) -> PathBuf {
+        let base = std::env::temp_dir().join(format!("omnissiah_mrxs_test_{name}"));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("Slidedat.ini"), ini).unwrap();
+        PathBuf::from(format!("{}.mrxs", base.display()))
+    }
+
+    fn base_ini(extra_general: &str, extra_hier: &str, extra_level: &str) -> String {
+        format!(
+            "[GENERAL]\nSLIDE_ID = TESTUUID\nIMAGENUMBER_X = 4\nIMAGENUMBER_Y = 4\n\
+             OBJECTIVE_MAGNIFICATION = 20\n{extra_general}\n\
+             [HIERARCHICAL]\nINDEXFILE = Index.dat\nHIER_COUNT = 1\n\
+             HIER_0_NAME = Slide zoom level\nHIER_0_COUNT = 1\n\
+             HIER_0_VAL_0_SECTION = L0\n{extra_hier}\n\
+             [DATAFILE]\nFILE_COUNT = 1\nFILE_0 = Data0000.dat\n\
+             [L0]\nIMAGE_CONCAT_FACTOR = 0\nDIGITIZER_WIDTH = 256\nDIGITIZER_HEIGHT = 256\n\
+             MICROMETER_PER_PIXEL_X = 0.25\nMICROMETER_PER_PIXEL_Y = 0.25\n\
+             OVERLAP_X = 0\nOVERLAP_Y = 0\nIMAGE_FORMAT = JPEG\n{extra_level}\n"
+        )
+    }
+
+    #[test]
+    fn parse_slidedat_valid_and_rejects_malformed() {
+        // Valid minimal Slidedat.ini
+        let ok = write_slide("valid", &base_ini("", "", ""));
+        let info = parse_slidedat(&ok).unwrap();
+        assert_eq!(info.levels.len(), 1);
+        assert_eq!(info.levels[0].width, 1024);
+
+        // Non-.mrxs extension
+        assert!(parse_slidedat(Path::new("/tmp/foo.tif")).is_err());
+
+        // Zero IMAGENUMBER_X
+        let z_img = write_slide("zero_img", &base_ini("IMAGENUMBER_X = 0", "", ""));
+        assert!(parse_slidedat(&z_img).is_err());
+
+        // Zero zoom levels (would previously panic on section_names[0])
+        let z_lv = write_slide("zero_lv", &base_ini("", "HIER_0_COUNT = 0", ""));
+        assert!(parse_slidedat(&z_lv).is_err());
+
+        // Zero DIGITIZER_WIDTH
+        let z_tw = write_slide("zero_tw", &base_ini("", "", "DIGITIZER_WIDTH = 0"));
+        assert!(parse_slidedat(&z_tw).is_err());
+
+        // Shift overflow on IMAGE_CONCAT_FACTOR >= 32
+        let shl = write_slide("shl", &base_ini("", "", "IMAGE_CONCAT_FACTOR = 32"));
+        assert!(parse_slidedat(&shl).is_err());
+
+        // Overlapping camera images refused
+        let ov = write_slide("overlap", &base_ini("", "", "OVERLAP_X = 1.5"));
+        assert!(parse_slidedat(&ov)
+            .unwrap_err()
+            .contains("overlapping camera images"));
+    }
 }

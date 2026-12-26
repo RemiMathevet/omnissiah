@@ -72,8 +72,14 @@ impl TileDecoder {
             .ok_or_else(|| format!("Invalid fileno {}", entry.fileno))?
             .as_ref()
             .ok_or_else(|| format!("Data file {} absent (lame tronquée)", entry.fileno))?;
-        let start = entry.offset as usize;
-        let end = start + entry.length as usize;
+        let start = usize::try_from(entry.offset)
+            .map_err(|_| format!("Tile offset {} overflows usize", entry.offset))?;
+        let end = start.checked_add(entry.length as usize).ok_or_else(|| {
+            format!(
+                "Tile data overflow: offset {} + length {}",
+                entry.offset, entry.length
+            )
+        })?;
         if end > mmap.len() {
             return Err(format!(
                 "Tile data out of bounds: offset {} + length {} > file size {}",
@@ -99,7 +105,11 @@ impl TileDecoder {
     ) -> Vec<Vec<u8>> {
         let target_h = resize.unwrap_or(tile_h) as usize;
         let target_w = resize.unwrap_or(tile_w) as usize;
-        let black_tile = vec![0u8; target_h * target_w * 3];
+        let black_len = target_h
+            .checked_mul(target_w)
+            .and_then(|n| n.checked_mul(3))
+            .unwrap_or(0);
+        let black_tile = vec![0u8; black_len];
 
         entries
             .par_iter()
@@ -142,8 +152,13 @@ pub(crate) fn decode_jpeg(jpeg_data: &[u8]) -> Result<(Vec<u8>, usize, usize), S
 
     let width = header.width;
     let height = header.height;
-    let pitch = width * 3;
-    let mut pixels = emprunter(height * pitch);
+    let pitch = width
+        .checked_mul(3)
+        .ok_or_else(|| format!("JPEG dimensions overflow: {}x{}", width, height))?;
+    let total_bytes = height
+        .checked_mul(pitch)
+        .ok_or_else(|| format!("JPEG dimensions overflow: {}x{}", width, height))?;
+    let mut pixels = emprunter(total_bytes);
 
     let image = Image {
         pixels: pixels.as_mut_slice(),
@@ -164,17 +179,26 @@ pub(crate) fn resize_rgb(pixels: &[u8], src_w: usize, src_h: usize, target_size:
     use image::imageops::FilterType;
     use image::RgbImage;
 
-    let img = match RgbImage::from_raw(src_w as u32, src_h as u32, pixels.to_vec()) {
+    let fallback = || {
+        let len = target_size
+            .checked_mul(target_size)
+            .and_then(|n| n.checked_mul(3))
+            .unwrap_or(0);
+        vec![0u8; len]
+    };
+    let (Ok(sw), Ok(sh), Ok(ts)) = (
+        u32::try_from(src_w),
+        u32::try_from(src_h),
+        u32::try_from(target_size),
+    ) else {
+        return fallback();
+    };
+    let img = match RgbImage::from_raw(sw, sh, pixels.to_vec()) {
         Some(img) => img,
-        None => return vec![0u8; target_size * target_size * 3],
+        None => return fallback(),
     };
 
-    let resized = image::imageops::resize(
-        &img,
-        target_size as u32,
-        target_size as u32,
-        FilterType::Lanczos3,
-    );
+    let resized = image::imageops::resize(&img, ts, ts, FilterType::Lanczos3);
 
     resized.into_raw()
 }
@@ -221,5 +245,13 @@ mod tests {
             length: 4,
         };
         assert_eq!(d.get_jpeg_data(&ok).unwrap(), b"pas ");
+
+        // offset + length qui déborde usize : erreur explicite, pas de panique
+        let overflow = TileEntry {
+            fileno: 0,
+            offset: u64::MAX,
+            length: 4,
+        };
+        assert!(d.get_jpeg_data(&overflow).is_err());
     }
 }
