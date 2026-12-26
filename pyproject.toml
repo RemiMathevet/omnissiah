@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "omnissiah"
-version = "2.1.1"
+version = "2.1.2"
 description = "Whole-slide image reader in Rust for MIRAX, DICOM WSI, SVS and NDPI, pixel-identical to OpenSlide and faster"
 readme = "README.md"
 license = { text = "Apache-2.0" }

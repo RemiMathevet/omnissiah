@@ -6,7 +6,7 @@
 //! fichiers projetés en mémoire et sont décodées par turbojpeg, comme les tuiles MIRAX.
 //!
 //! Pris en charge : TILED_FULL et TILED_SPARSE, niveaux concaténés sur plusieurs fichiers (ce
-//! qu'OpenSlide 4.0 refuse), table d'offsets étendue, table de base, ou un fragment par trame ;
+//! qu'OpenSlide 4.0.0 refuse), table d'offsets étendue, table de base, ou un fragment par trame ;
 //! images associées LABEL / OVERVIEW / THUMBNAIL.
 // Codecs : JPEG baseline (1.2.840.10008.1.2.4.50) et JPEG 2000 (4.90 / 4.91 : ~30 % des DICOM TCGA de
 // l'IDC, décodés par le même chemin openjpeg que le JPEG 2000 Aperio des SVS).

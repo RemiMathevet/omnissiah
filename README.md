@@ -8,29 +8,29 @@ Omnissiah is a native Rust reimplementation of the MRXS parser and JPEG tile dec
 
 ## Performance
 
-**Reading, public slides.** Random 512 × 512 windows at level 0, AMD Threadripper PRO 3945WX (12C/24T), NVMe SSD, OpenSlide 4.0.0, 1-32 calling threads, `examples/bench_protocol.py` on the CC0 OpenSlide test slides. Windows/s at each library's best thread count, warm cache:
+**Reading, public slides.** Random 512 × 512 windows at level 0, AMD Threadripper PRO 3945WX (12C/24T), NVMe SSD, Omnissiah 2.1.2, OpenSlide 4.0.1, 1-32 calling threads, `examples/bench_protocol.py` on the CC0 OpenSlide test slides. Windows/s at each library's best thread count, warm cache:
 
 | Slide | Format | Omnissiah | OpenSlide | × |
 |---|---|---|---|---|
-| CMU-1-Exported.mrxs | MIRAX (JPEG) | 6,497 | 4,210 | 1.5 |
-| 3DHISTECH-1 | DICOM (JPEG) | 2,037 | 1,229 | 1.7 |
-| CMU-1-JP2K-ICT | DICOM (JPEG 2000) | 340 | 302 | 1.1 |
-| CMU-1.svs | SVS (JPEG) | 4,893 | 1,908 | 2.6 |
-| JP2K-33003-1.svs | SVS (JPEG 2000) | 642 | 687 | 0.9 |
-| CMU-1.ndpi | NDPI (JPEG) | 2,071 | 1,813 | 1.1 |
+| CMU-1-Exported.mrxs | MIRAX (JPEG) | 6,585 | 4,024 | 1.6 |
+| 3DHISTECH-1 | DICOM (JPEG) | 2,584 | 1,150 | 2.2 |
+| CMU-1-JP2K-ICT | DICOM (JPEG 2000) | 332 | 314 | 1.1 |
+| CMU-1.svs | SVS (JPEG) | 5,216 | 1,822 | 2.9 |
+| JP2K-33003-1.svs | SVS (JPEG 2000) | 619 | 645 | 1.0 |
+| CMU-1.ndpi | NDPI (JPEG) | 2,735 | 1,728 | 1.6 |
 
 **One calling thread.** Omnissiah is multithreaded inside each call: it decodes the tiles of a window in parallel on all cores, with no thread to manage in Python. OpenSlide is not: one call uses one core. The last column restricts Omnissiah to one core too, to compare the decoders alone. Windows/s, warm cache:
 
 | Slide | Format | Omnissiah, default (cores used) | OpenSlide (1 core) | × | × at one core each |
 |---|---|---|---|---|---|
-| CMU-1-Exported.mrxs | MIRAX (JPEG) | 2,351 (9.2) | 493 | 4.8 | 1.2 |
-| 3DHISTECH-1 | DICOM (JPEG) | 323 (2.1) | 102 | 3.2 | 1.3 |
-| CMU-1-JP2K-ICT | DICOM (JPEG 2000) | 131 (7.0) | 18 | 7.3 | 1.2 |
-| CMU-1.svs | SVS (JPEG) | 1,643 (8.6) | 166 | 9.9 | 2.9 |
-| JP2K-33003-1.svs | SVS (JPEG 2000) | 260 (7.4) | 41 | 6.3 | 1.0 |
-| CMU-1.ndpi | NDPI (JPEG) | 456 (3.6) | 189 | 2.4 | 0.7 |
+| CMU-1-Exported.mrxs | MIRAX (JPEG) | 2,635 (10.5) | 482 | 5.5 | 1.3 |
+| 3DHISTECH-1 | DICOM (JPEG) | 354 (2.1) | 105 | 3.4 | 2.0 |
+| CMU-1-JP2K-ICT | DICOM (JPEG 2000) | 130 (7.2) | 20 | 6.4 | 1.1 |
+| CMU-1.svs | SVS (JPEG) | 1,829 (9.6) | 170 | 10.8 | 3.2 |
+| JP2K-33003-1.svs | SVS (JPEG 2000) | 260 (7.6) | 42 | 6.2 | 1.0 |
+| CMU-1.ndpi | NDPI (JPEG) | 1,685 (15.9) | 189 | 8.9 | 1.3 |
 
-So the gain with one calling thread comes mostly from this internal multithreading; at one core each, Omnissiah is ahead on SVS JPEG, slightly ahead on MIRAX and DICOM, level on SVS JPEG 2000 and slower on NDPI. Reproduce with `python examples/bench_protocol.py run DIR OUT --threads 1`, adding `RAYON_NUM_THREADS=1` in front for one core each.
+So the gain with one calling thread comes mostly from this internal multithreading; at one core each, Omnissiah is ahead on SVS JPEG and DICOM JPEG, slightly ahead on MIRAX and NDPI, and practically level on JPEG 2000. Reproduce with `python examples/bench_protocol.py run DIR OUT --threads 1`, adding `RAYON_NUM_THREADS=1` in front for one core each.
 
 **End-to-end, in-house pipelines.** These figures cover a whole pipeline, not decoding alone; they depend on how the pipeline called the reader and are not a speed ratio between the two libraries:
 
@@ -102,16 +102,16 @@ jpegs = reader.encode_tiles(level, x0, y0, ncols, nrows, tile=1024, quality=80, 
 
 | format | how | validated against |
 |---|---|---|
-| DICOM WSI | TILED_FULL / TILED_SPARSE, levels **concatenated over several files** (OpenSlide 4.0 rejects them), extended / basic offset table; JPEG baseline and **JPEG 2000** (1.2.840.10008.1.2.4.90 / .91, v2.1.1: about 30 % of the TCGA slides on the Imaging Data Commons, which OpenSlide 4 rejects in YBR): YBR_FULL_422 converted with the same OpenSlide-exact tables as Aperio JPEG 2000, YBR_ICT / RGB as decoded by openjpeg | OpenSlide (tiles), pydicom + Pillow (concatenated level 0), pydicom + imagecodecs (JPEG 2000: YBR_ICT 99.99997 % identical pixels, YBR_FULL_422 within 1 level) |
+| DICOM WSI | TILED_FULL / TILED_SPARSE, levels **concatenated over several files** (OpenSlide reads them since 4.0.1), extended / basic offset table; JPEG baseline and **JPEG 2000** (1.2.840.10008.1.2.4.90 / .91, v2.1.1: about 30 % of the TCGA slides on the Imaging Data Commons, of which OpenSlide 4.0.1 still rejects the YBR_FULL_422 ones, 270 out of 349 in our census of 1,150 slides): YBR_FULL_422 converted with the same OpenSlide-exact tables as Aperio JPEG 2000, also when the file wrongly says YBR_ICT (v2.1.2, [OpenSlide issue 772](https://github.com/openslide/openslide/issues/772)), YBR_ICT / RGB as decoded by openjpeg | OpenSlide (tiles), pydicom + Pillow (concatenated level 0), pydicom + imagecodecs (JPEG 2000: YBR_ICT 99.99997 % identical pixels, YBR_FULL_422 within 1 level) |
 | SVS | tiled TIFF, abbreviated JPEG (`JPEGTables`), RGB-coded JPEG (Adobe marker injected, as OpenSlide forces RGB); Aperio JPEG 2000 (33003 YCbCr 4:2:2 / 33005 RGB) through openjpeg, YCbCr→RGB fitted to OpenSlide's exact rounding | OpenSlide (level 0), tifffile + imagecodecs (all levels: OpenSlide shifts by a sub-pixel when the downsample is not an integer) |
-| NDPI | each level is ONE huge JPEG; `McuStarts` (65426) gives every restart interval, so square tiles are rebuilt by stacking the intervals of one column (no full decode) | OpenSlide, all native levels, pixel-identical |
+| NDPI | each level is ONE huge JPEG; `McuStarts` (65426) gives every restart interval, so tiles are rebuilt by stacking the intervals of one column (no full decode) | OpenSlide, all native levels, pixel-identical |
 
 `read_region((x, y), level, (w, h))` (both readers, OpenSlide signature: level-0 coordinates) returns an RGB array, **white** outside the scanned tiles (no alpha); identical to OpenSlide wherever OpenSlide is opaque, on MIRAX, DICOM, SVS (JPEG and JPEG 2000) and NDPI, with two exceptions measured on the public OpenSlide test slides:
 
 - **MIRAX levels above 0**: OpenSlide resamples levels whose origin falls between pixels; Omnissiah returns the stored pixels. On `CMU-1-Exported.mrxs`, level 0 is identical (86/86 windows), levels 1–3 differ by a 0.1–0.5 px shift (mean |difference| 2–5 grey levels).
-- **DICOM JPEG 2000, YBR_ICT**: on `CMU-1-JP2K-ICT` (DICOM conversion of `CMU-1.svs`), Omnissiah returns the pixels of the source SVS exactly, whereas OpenSlide 4.0.0 returns false colours (mean RGB ≈ 255 / 121 / 255 on white glass) without raising an error.
+- **DICOM JPEG 2000, YBR_ICT**: on `CMU-1-JP2K-ICT` (DICOM conversion of `CMU-1.svs`), Omnissiah returns the pixels of the source SVS exactly, as does OpenSlide 4.0.1. OpenSlide 4.0.0 converts the colours twice and returns false ones (mean RGB ≈ 255 / 121 / 255 on white glass) without raising an error: check `openslide.__library_version__`.
 
-Speed, `read_region` 512² at level 0 vs OpenSlide (warm cache; 1 calling thread, Omnissiah decoding on all cores / 16 calling threads): MIRAX 1.7x / 1.4x, DICOM 3.6x / 2.1x, SVS JPEG 6.5x / 2.7x, SVS JPEG 2000 5.9x / 1.2x (same openjpeg decoder), NDPI 2.3x / 1.2-1.4x. Reproduce with `examples/bench_vs_openslide.py`. DICOM JPEG 2000 has no OpenSlide reference: 160-420 windows 512²/s at level 0 on one thread (TCGA, cold cache).
+Speed against OpenSlide: see [Performance](#performance). DICOM JPEG 2000 on TCGA (YBR_FULL_422, no OpenSlide reference): 160-420 windows 512²/s at level 0 on one thread (TCGA, cold cache).
 
 Current limits: no LZW label, one focal plane, NDPI ≤ 4 GiB (below), MIRAX without overlapping camera images (below). Small single-JPEG NDPI levels can be one row / column smaller than their TIFF header says.
 
@@ -193,6 +193,7 @@ DICOM tests (`tests/test_dicom.py`): `OMNISSIAH_TEST_DICOM_ARCHIVE` (a series Op
 - **v2**: `encode_tiles` (MIRAX -> DICOM re-tiling)
 - **v2.1**: DICOM WSI, SVS (Aperio, incl. JPEG 2000), NDPI (Hamamatsu) readers, `read_region`
 - **v2.1.1**: DICOM JPEG 2000 (YBR_FULL_422, YBR_ICT, RGB); associated images in an unsupported codec are skipped instead of failing the series
+- **v2.1.2**: JPEG 2000 frames with subsampled chroma are always converted from YCbCr, even when the DICOM label wrongly says YBR_ICT (v2.1.1 showed white glass in red on those files); NDPI native tiles are 32 rows high instead of 256, so a window decodes fewer useless rows (the grid of `read_tile` / `read_tiles_batch` changes for NDPI); pixel buffers are reused
 - Next: NDPI > 4 GB
 - Future: GPU JPEG decode (nvjpeg)
 

@@ -206,6 +206,9 @@ pub(crate) fn decode_j2k(data: &[u8], ycbcr: bool) -> Result<Rgb, String> {
     // composantes bornées à 0..255 AVANT conversion (le JPEG 2000 avec perte peut déborder ;
     // OpenSlide indexe ses tables par l'octet) ; chroma sous-échantillonnée : plus proche voisin
     let o8 = |v: i32| v.clamp(0, 255) as usize;
+    // Chroma sous-échantillonnée : ce sont forcément des composantes YCbCr, quoi que dise l'étiquette.
+    // D'anciennes conversions DICOM d'Aperio 33003 s'annoncent YBR_ICT (OpenSlide #772) : verre rouge sinon.
+    let ycbcr = ycbcr || dims[1] != dims[0];
     let t = ycbcr.then(tables_ycbcr);
     let mut px = emprunter(w * h * 3); // chaque pixel est écrit ci-dessous
     let mut ix1 = vec![0usize; w];

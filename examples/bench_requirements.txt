@@ -2,6 +2,6 @@
 # `maturin build --release`, then `pip install target/wheels/omnissiah-*.whl`).
 numpy==2.4.3
 openslide-python==1.4.3
-openslide-bin==4.0.0.13
+openslide-bin==4.0.1.2
 pillow==12.3.0
 matplotlib==3.10.8

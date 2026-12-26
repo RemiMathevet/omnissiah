@@ -106,3 +106,26 @@ def test_jpeg2000_vs_pydicom_imagecodecs():
         assert d.max() <= 1, k
         n, egaux = n + d.size, egaux + int((d == 0).sum())
     assert ybr_full or egaux / n >= 0.9999, egaux / n
+
+
+@pytest.mark.skipif(not J2K, reason="OMNISSIAH_TEST_DICOM_J2K absent")
+def test_jpeg2000_mislabelled_photometric(tmp_path):
+    """YBR_FULL_422 frames labelled YBR_ICT, as in older TCGA conversions (OpenSlide issue 772):
+    the subsampled chroma gives them away, so the pixels must not depend on the label."""
+    pydicom = pytest.importorskip("pydicom")
+    vol = []
+    for f in glob.glob(f"{J2K}/*.dcm"):
+        d = pydicom.dcmread(f, stop_before_pixels=True)
+        if "VOLUME" in list(d.ImageType):
+            vol.append((int(d.TotalPixelMatrixColumns), f))
+    ds = pydicom.dcmread(min(vol)[1])
+    if ds.PhotometricInterpretation != "YBR_FULL_422":
+        pytest.skip("needs a YBR_FULL_422 series")
+    out = []
+    for label in ("YBR_FULL_422", "YBR_ICT"):
+        ds.PhotometricInterpretation = label
+        (tmp_path / label).mkdir()
+        ds.save_as(tmp_path / label / "a.dcm")
+        r = omni.DicomReader(str(tmp_path / label))
+        out.append(r.read_region((0, 0), 0, r.dimensions))
+    assert np.array_equal(*out)
